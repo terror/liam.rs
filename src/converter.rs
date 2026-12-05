@@ -19,6 +19,7 @@ impl Converter {
       .args(arguments)
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
       .spawn()
       .context("failed to spawn pandoc")?;
 
@@ -33,7 +34,7 @@ impl Converter {
     ensure!(
       output.status.success(),
       "pandoc failed: {}",
-      String::from_utf8_lossy(&output.stderr)
+      String::from_utf8(output.stderr)?.trim_end()
     );
 
     Ok(String::from_utf8(output.stdout)?)
