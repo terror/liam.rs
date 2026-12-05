@@ -33,8 +33,7 @@ impl Post {
   const WORDS_PER_MINUTE: f64 = 150.0;
 
   pub(crate) fn load(converter: &Converter, path: &Path) -> Result<Self> {
-    let input = fs::read_to_string(path)
-      .with_context(|| format!("failed to read post `{}`", path.display()))?;
+    let input = fs::read_to_string(path)?;
 
     let frontmatter = Frontmatter::<PostFrontmatter>::parse(&input)?;
 

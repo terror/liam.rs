@@ -7,6 +7,17 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
+  fn markdown_files(directory: &Path) -> Result<Vec<PathBuf>> {
+    Ok(
+      fs::read_dir(directory)?
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<Vec<PathBuf>>>()?
+        .into_iter()
+        .filter(|path| path.extension() == Some(OsStr::new("md")))
+        .collect(),
+    )
+  }
+
   pub(crate) fn new() -> Self {
     Self {
       converter: Converter::new(),
@@ -16,13 +27,12 @@ impl Loader {
   }
 
   pub(crate) fn posts(&self) -> Result<Vec<Post>> {
-    let paths = fs::read_dir(&self.posts)?
-      .map(|entry| Ok(entry?.path()))
-      .collect::<Result<Vec<PathBuf>>>()?;
-
-    let mut posts = paths
+    let mut posts = Self::markdown_files(&self.posts)?
       .into_par_iter()
-      .map(|path| Post::load(&self.converter, &path))
+      .map(|path| {
+        Post::load(&self.converter, &path)
+          .with_context(|| format!("failed to load post `{}`", path.display()))
+      })
       .collect::<Result<Vec<Post>>>()?;
 
     posts.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.path.cmp(&b.path)));
@@ -31,18 +41,80 @@ impl Loader {
   }
 
   pub(crate) fn projects(&self) -> Result<Vec<Project>> {
-    let paths = fs::read_dir(&self.projects)?
-      .map(|entry| Ok(entry?.path()))
-      .collect::<Result<Vec<PathBuf>>>()?;
-
-    let mut projects = paths
+    let mut projects = Self::markdown_files(&self.projects)?
       .into_par_iter()
-      .map(|path| Project::load(&self.converter, &path))
+      .map(|path| {
+        Project::load(&self.converter, &path).with_context(|| {
+          format!("failed to load project `{}`", path.display())
+        })
+      })
       .collect::<Result<Vec<Project>>>()?;
 
     projects
       .sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.cmp(&b.title)));
 
     Ok(projects)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use {super::*, tempfile::TempDir};
+
+  #[test]
+  fn load_errors_include_path() {
+    let tempdir = TempDir::new().unwrap();
+
+    fs::write(tempdir.path().join("foo.md"), "bar").unwrap();
+
+    let loader = Loader {
+      converter: Converter::new(),
+      posts: tempdir.path().into(),
+      projects: tempdir.path().into(),
+    };
+
+    let path = tempdir.path().join("foo.md");
+
+    assert_eq!(
+      loader
+        .posts()
+        .err()
+        .unwrap()
+        .chain()
+        .map(ToString::to_string)
+        .collect::<Vec<String>>(),
+      [
+        format!("failed to load post `{}`", path.display()),
+        "missing front matter".into(),
+      ],
+    );
+
+    assert_eq!(
+      loader
+        .projects()
+        .err()
+        .unwrap()
+        .chain()
+        .map(ToString::to_string)
+        .collect::<Vec<String>>(),
+      [
+        format!("failed to load project `{}`", path.display()),
+        "missing front matter".into(),
+      ],
+    );
+  }
+
+  #[test]
+  fn markdown_files() {
+    let tempdir = TempDir::new().unwrap();
+
+    fs::write(tempdir.path().join("foo.md"), "").unwrap();
+    fs::write(tempdir.path().join(".foo.md.swp"), "").unwrap();
+    fs::write(tempdir.path().join(".DS_Store"), "").unwrap();
+
+    assert_eq!(
+      Loader::markdown_files(tempdir.path()).unwrap(),
+      [tempdir.path().join("foo.md")],
+    );
   }
 }
