@@ -26,9 +26,7 @@ impl Project {
     format_description!("[year]-[month]-[day]");
 
   pub(crate) fn load(converter: &Converter, path: &Path) -> Result<Self> {
-    let input = fs::read_to_string(path).with_context(|| {
-      format!("failed to read project `{}`", path.display())
-    })?;
+    let input = fs::read_to_string(path)?;
 
     let frontmatter = Frontmatter::<ProjectFrontmatter>::parse(&input)?;
 
