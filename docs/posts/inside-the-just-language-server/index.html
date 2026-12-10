@@ -1,0 +1,2053 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="HandheldFriendly" content="true" />
+    <meta name="msapplication-TileColor" content="#da532c" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="viewport" content="initial-scale=1" />
+    <meta property="og:title" content="Inside the `just` language server" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://liam.rs" />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="/favicon/apple-touch-icon.png"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      href="/favicon/favicon-96x96.png"
+      sizes="96x96"
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg" />
+    <link rel="manifest" href="/favicon/site.webmanifest" />
+    <link rel="shortcut icon" href="/favicon/favicon.ico" />
+    <link rel="stylesheet" href="/css/style.css" />
+    <link rel="stylesheet" href="/css/syntax.css" />
+    <title>Inside the `just` language server · liam.rs</title>
+    <script
+      async
+      src="https://www.googletagmanager.com/gtag/js?id=UA-151954055-3"
+    ></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() {
+        dataLayer.push(arguments);
+      }
+      gtag('js', new Date());
+      gtag('config', 'UA-151954055-3');
+    </script>
+  </head>
+  <body>
+    <div class="posts">
+      <div class="post">
+        <a href="/" class="post-end-link">Home</a>
+        <span>/</span>
+        <a href="/posts" class="post-end-link">Posts</a>
+        <span>/</span>
+        <a class="post-end-link">Inside the `just` language server</a>
+        <a
+          class="stats post-end-link"
+          href="https://raw.githubusercontent.com/terror/liam.rs/master/posts/inside-the-just-language-server.md"
+          >View Raw</a
+        >
+        <div class="separator"></div>
+        <div class="date">
+          2026-12-09
+          <div class="stats">
+            <span class="stats-number"> 415.18 </span>
+            <span class="stats-unit">cm</span>
+            &nbsp;
+            <span class="stats-number"> 36.6 </span>
+            <span class="stats-unit">min</span>
+          </div>
+        </div>
+        <h1>Inside the `just` language server</h1>
+        <div class="post-text">
+          <style>
+            .jl-figure {
+              margin: 2rem 0;
+              overflow-x: auto;
+            }
+            .jl-figure figcaption {
+              margin-top: 0.6rem;
+              font-size: 0.8rem;
+              color: var(--light-black);
+              text-align: center;
+            }
+            .jl-diagram {
+              display: block;
+              width: 100%;
+              min-width: 520px;
+              max-width: 650px;
+              height: auto;
+              margin: 0 auto;
+            }
+            .jl-diagram text {
+              fill: var(--black);
+              font-family: 'Inter', sans-serif;
+              font-size: 14px;
+            }
+            .jl-diagram .jl-name {
+              font-weight: 600;
+            }
+            .jl-diagram .jl-mono {
+              font-family: 'Fira Code', monospace;
+              font-size: 12.5px;
+            }
+            .jl-diagram .jl-glyph {
+              font-family: 'Fira Code', monospace;
+              font-size: 20px;
+            }
+            .jl-diagram .jl-note {
+              fill: var(--light-black);
+              font-size: 12.5px;
+              font-weight: 400;
+            }
+            .jl-diagram .jl-box {
+              fill: var(--dark-white);
+              stroke: var(--cyan);
+              stroke-width: 1.5;
+            }
+            .jl-diagram .jl-frame {
+              fill: none;
+              stroke: var(--cyan);
+              stroke-width: 1.5;
+            }
+            .jl-diagram .jl-accent {
+              stroke: #55b5db;
+              stroke-width: 2;
+            }
+            .jl-diagram .jl-lit {
+              fill: #55b5db;
+              fill-opacity: 0.25;
+              stroke: #55b5db;
+              stroke-width: 1.5;
+            }
+            .jl-diagram .jl-hot {
+              fill: #cd3f45;
+            }
+            .jl-diagram .jl-line {
+              stroke: var(--light-black);
+              stroke-width: 1.5;
+              fill: none;
+            }
+            .jl-diagram .jl-rule {
+              stroke: var(--cyan);
+              stroke-width: 1;
+              fill: none;
+            }
+            .jl-diagram .jl-dashed {
+              stroke-dasharray: 5 4;
+            }
+            .jl-diagram .jl-head {
+              fill: var(--light-black);
+            }
+          </style>
+          <p>
+            <a href="https://github.com/terror/just-lsp" target="_blank"
+              ><code>just-lsp</code></a
+            >
+            is a
+            <a
+              href="https://microsoft.github.io/language-server-protocol/"
+              target="_blank"
+              >language server</a
+            >
+            for
+            <a href="https://github.com/casey/just" target="_blank"
+              ><code>just</code></a
+            >, the command runner I’ve used in nearly every project for years.
+            It gives any editor with an LSP client completions, hover docs, go
+            to definition, find references, rename, formatting, semantic
+            highlighting, and diagnostics from 61 rules.
+          </p>
+          <p>
+            <img
+              alt="just-lsp in Neovim"
+              src="https://raw.githubusercontent.com/terror/just-lsp/master/screenshot.png"
+            />
+          </p>
+          <p>
+            The <code>just</code> language has variables, functions, imports,
+            modules, and over a hundred builtins. Editor support for it was
+            mostly syntax highlighting, so you found out about a misspelled
+            dependency when the recipe failed to run.
+          </p>
+          <p>
+            I started the project in February 2022, got as far as document
+            syncing and a test harness, and then didn’t touch it for three
+            years. In March 2025 I threw most of that away and started over with
+            a tree-sitter parser. Today it’s about 40,000 lines of Rust, more
+            than half of them in about a thousand tests.
+          </p>
+          <p>
+            The server has one lock around its workspace and no incremental
+            analysis. Each edit rebuilds every project that contains the edited
+            file. Across a sample of about 3,500 justfiles from GitHub, the
+            median edit takes 0.75 ms.
+          </p>
+          <p>
+            This post goes through the server’s parts in the order an edit
+            reaches them. If you’d rather try it first, the
+            <a href="https://www.just-lsp.systems/playground" target="_blank"
+              >playground</a
+            >
+            runs the same analysis in the browser.
+          </p>
+          <h3 id="contents">Contents</h3>
+          <ul>
+            <li><a href="#the-protocol">The protocol</a></li>
+            <li><a href="#the-server">The server</a></li>
+            <li><a href="#parsing">Parsing</a></li>
+            <li><a href="#three-ways-to-count">Three ways to count</a></li>
+            <li>
+              <a href="#from-syntax-to-semantics">From syntax to semantics</a>
+            </li>
+            <li><a href="#projects">Projects</a></li>
+            <li><a href="#which-definition-wins">Which definition wins?</a></li>
+            <li><a href="#names">Names</a></li>
+            <li><a href="#rules">Rules</a></li>
+            <li><a href="#cycles">Cycles</a></li>
+            <li>
+              <a href="#one-file-many-projects">One file, many projects</a>
+            </li>
+            <li><a href="#everything-else">Everything else</a></li>
+            <li><a href="#outside-the-editor">Outside the editor</a></li>
+            <li><a href="#testing">Testing</a></li>
+            <li><a href="#whats-next">What’s next</a></li>
+          </ul>
+          <h3 id="the-protocol">The protocol</h3>
+          <p>
+            Say you type <code>test: buld</code> in a justfile, misspelling
+            <code>build</code>. A moment later <code>buld</code> gets a red
+            underline and the message “Recipe <code>buld</code> not found. Did
+            you mean <code>build</code>?”
+          </p>
+          <p>
+            Both the keystroke and the underline travel as messages in the
+            Language Server Protocol. The editor starts the server as a child
+            process, and the two exchange JSON-RPC messages over stdin and
+            stdout.
+          </p>
+          <p>
+            Messages come in two kinds. Notifications such as
+            <code>textDocument/didOpen</code>, <code>didChange</code>, and
+            <code>didClose</code> tell the server what the user is doing and get
+            no reply. Requests such as <code>textDocument/hover</code> and
+            <code>textDocument/definition</code> ask a question, and the editor
+            waits for the answer.
+          </p>
+          <p>
+            The server can also send messages on its own. The main one is
+            <code>textDocument/publishDiagnostics</code>, the source of the
+            squiggly underlines.
+          </p>
+          <p>
+            When the connection opens, the server lists the features it supports
+            and the editor turns them on. Every editor speaks the same protocol,
+            so one server works in all of them.
+          </p>
+          <p>
+            <code>just-lsp</code> is built on
+            <a href="https://github.com/ebkalderon/tower-lsp" target="_blank"
+              ><code>tower-lsp</code></a
+            >, which handles message framing and dispatch and leaves you a trait
+            to implement, with one async method per message type.
+          </p>
+          <p>
+            The <code>buld</code> edit arrives as a <code>didChange</code>,
+            passes through five stages inside the server, and leaves as a
+            <code>publishDiagnostics</code>. Most of this post takes those
+            stages in order, some of them over more than one section:
+          </p>
+          <figure class="jl-figure">
+            <svg
+              class="jl-diagram"
+              viewBox="0 0 650 400"
+              role="img"
+              aria-label="One edit moving from the editor through the server and back"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <marker
+                  id="jl-m1"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,0 L10,5 L0,10 z" class="jl-head" />
+                </marker>
+              </defs>
+              <rect
+                x="10"
+                y="44"
+                width="100"
+                height="316"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="60" y="207" text-anchor="middle" class="jl-name">
+                Editor
+              </text>
+              <rect
+                x="255"
+                y="10"
+                width="385"
+                height="380"
+                rx="10"
+                class="jl-frame"
+              />
+              <text x="270" y="31" text-anchor="start" class="jl-note">
+                just-lsp
+              </text>
+              <rect
+                x="270"
+                y="44"
+                width="150"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="345" y="71" text-anchor="middle" class="jl-name">
+                Server
+              </text>
+              <text x="434" y="71" text-anchor="start" class="jl-note">
+                takes the write lock
+              </text>
+              <line
+                x1="345"
+                y1="88"
+                x2="345"
+                y2="110"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <rect
+                x="270"
+                y="112"
+                width="150"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="345" y="139" text-anchor="middle" class="jl-name">
+                Document
+              </text>
+              <text x="434" y="139" text-anchor="start" class="jl-note">
+                edits rope, reparses tree
+              </text>
+              <line
+                x1="345"
+                y1="156"
+                x2="345"
+                y2="178"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <rect
+                x="270"
+                y="180"
+                width="150"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="345" y="207" text-anchor="middle" class="jl-name">
+                Project
+              </text>
+              <text x="434" y="207" text-anchor="start" class="jl-note">
+                rebuilds from the root
+              </text>
+              <line
+                x1="345"
+                y1="224"
+                x2="345"
+                y2="246"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <rect
+                x="270"
+                y="248"
+                width="150"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="345" y="275" text-anchor="middle" class="jl-name">
+                ModuleView
+              </text>
+              <text x="434" y="275" text-anchor="start" class="jl-note">
+                resolves names in scope
+              </text>
+              <line
+                x1="345"
+                y1="292"
+                x2="345"
+                y2="314"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <rect
+                x="270"
+                y="316"
+                width="150"
+                height="44"
+                rx="8"
+                class="jl-box jl-accent"
+              />
+              <text x="345" y="343" text-anchor="middle" class="jl-name">
+                Analyzer
+              </text>
+              <text x="434" y="343" text-anchor="start" class="jl-note">
+                runs 61 rules
+              </text>
+              <line
+                x1="110"
+                y1="66"
+                x2="268"
+                y2="66"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <text x="183" y="58" text-anchor="middle" class="jl-mono">
+                didChange
+              </text>
+              <text x="183" y="84" text-anchor="middle" class="jl-note">
+                test: buld
+              </text>
+              <text x="183" y="200" text-anchor="middle" class="jl-note">
+                JSON-RPC
+              </text>
+              <text x="183" y="216" text-anchor="middle" class="jl-note">
+                over stdio
+              </text>
+              <line
+                x1="270"
+                y1="338"
+                x2="112"
+                y2="338"
+                class="jl-line"
+                marker-end="url(#jl-m1)"
+              />
+              <text x="183" y="330" text-anchor="middle" class="jl-mono">
+                publishDiagnostics
+              </text>
+              <text x="183" y="356" text-anchor="middle" class="jl-note">
+                Recipe buld not found
+              </text>
+            </svg>
+            <figcaption>
+              One edit, end to end. Every <code>didChange</code> runs the whole
+              pipeline. The edited file gets a <code>publishDiagnostics</code>,
+              and so does any other file whose diagnostics changed.
+            </figcaption>
+          </figure>
+          <h3 id="the-server">The server</h3>
+          <p>
+            The <code>didChange</code> lands in <code>Server</code>, which keeps
+            very little state:
+          </p>
+          <div class="sourceCode" id="cb1">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct</span> Server <span class="op">{</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>  client<span class="op">:</span> Client<span class="op">,</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>  diagnostics<span class="op">:</span> Mutex<span class="op">&lt;</span>BTreeMap<span class="op">&lt;</span><span class="pp">lsp::</span>Url<span class="op">,</span> <span class="pp">lsp::</span>PublishDiagnosticsParams<span class="op">&gt;&gt;,</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>  executor<span class="op">:</span> Executor<span class="op">,</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>  initialized<span class="op">:</span> AtomicBool<span class="op">,</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>  watch_files<span class="op">:</span> AtomicBool<span class="op">,</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>  workspace<span class="op">:</span> RwLock<span class="op">&lt;</span>Workspace<span class="op">&gt;,</span></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            Almost all of that state is in the <code>Workspace</code>, which
+            holds the documents and the projects built from them and sits behind
+            a single <code>RwLock</code>. Requests like hover and definition
+            take the read lock.
+          </p>
+          <p>
+            Notifications that change state go through a helper that takes the
+            write lock, runs a closure, and republishes diagnostics unless the
+            closure reports that nothing changed:
+          </p>
+          <div class="sourceCode" id="cb2">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">async</span> <span class="kw">fn</span> update(</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>  <span class="op">&amp;</span><span class="kw">self</span><span class="op">,</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>  f<span class="op">:</span> <span class="kw">impl</span> <span class="bu">FnOnce</span>(<span class="op">&amp;</span><span class="kw">mut</span> Workspace) <span class="op">-&gt;</span> <span class="dt">Result</span><span class="op">&lt;</span><span class="dt">bool</span><span class="op">,</span> <span class="pp">just_lsp::</span><span class="bu">Error</span><span class="op">&gt;,</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>) <span class="op">{</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> result <span class="op">=</span> f(<span class="op">&amp;</span><span class="kw">mut</span> <span class="op">*</span><span class="kw">self</span><span class="op">.</span>workspace<span class="op">.</span>write()<span class="op">.</span><span class="kw">await</span>)<span class="op">;</span></span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="pp">matches!</span>(result<span class="op">,</span> <span class="cn">Ok</span>(<span class="cn">false</span>)) <span class="op">{</span></span>
+<span id="cb2-8"><a href="#cb2-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span><span class="op">;</span></span>
+<span id="cb2-9"><a href="#cb2-9" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb2-10"><a href="#cb2-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-11"><a href="#cb2-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>publish_diagnostics()<span class="op">.</span><span class="kw">await</span><span class="op">;</span></span>
+<span id="cb2-12"><a href="#cb2-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-13"><a href="#cb2-13" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="kw">let</span> <span class="cn">Err</span>(error) <span class="op">=</span> result <span class="op">{</span></span>
+<span id="cb2-14"><a href="#cb2-14" aria-hidden="true" tabindex="-1"></a>    <span class="co">// log the error to the client</span></span>
+<span id="cb2-15"><a href="#cb2-15" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb2-16"><a href="#cb2-16" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>With that, <code>did_change</code> comes down to one call:</p>
+          <div class="sourceCode" id="cb3">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">self</span><span class="op">.</span>update(<span class="op">|</span>workspace<span class="op">|</span> workspace<span class="op">.</span>change(params))<span class="op">.</span><span class="kw">await</span><span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            One lock around everything is crude, but justfiles are small and the
+            lock is rarely held for long, so I haven’t needed anything finer.
+          </p>
+          <p>
+            <code>publish_diagnostics</code> recomputes diagnostics for every
+            file in the workspace and compares them with the last set it sent,
+            which is what the <code>diagnostics</code> field holds. Unchanged
+            files are skipped. A file that no longer has any diagnostics gets an
+            empty list, which is how a diagnostic disappears once you delete the
+            import that caused it.
+          </p>
+          <p>
+            Messages for open files also carry the document’s version number, so
+            the editor can discard diagnostics for text the user has since
+            changed.
+          </p>
+          <h3 id="parsing">Parsing</h3>
+          <p>
+            The edit goes first to a <code>Document</code>, which holds one
+            file’s text and its syntax tree.
+          </p>
+          <p>
+            <code>just</code> has its own parser, which stops at the first
+            error. That makes sense for a tool that’s about to run commands. In
+            an editor, the file is broken most of the time you’re typing, and
+            the server still has to answer questions about the rest of it.
+          </p>
+          <p>
+            So <code>just-lsp</code> parses with
+            <a href="https://tree-sitter.github.io/tree-sitter/" target="_blank"
+              >tree-sitter</a
+            >. On a syntax error, tree-sitter inserts an <code>ERROR</code> node
+            and keeps going, so the rest of the file still gets a usable tree.
+            It also reparses incrementally: given the byte range that changed,
+            it reuses the subtrees the edit didn’t touch.
+          </p>
+          <p>
+            The grammar started as the community
+            <a
+              href="https://github.com/IndianBoy42/tree-sitter-just"
+              target="_blank"
+              ><code>tree-sitter-just</code></a
+            >
+            by Anshuman Medhi, Trevor Gross, and Amaan Qureshi. I vendored it in
+            March 2025, and <code>build.rs</code> compiles the generated C
+            parser into the binary with <code>cc</code>. Much of the work since
+            has been making it accept exactly what <code>just</code> accepts,
+            and the 0.13.0 changelog has entries like these:
+          </p>
+          <ul>
+            <li>Match just for CRLF and unpaired carriage returns</li>
+            <li>Match just for item line endings and indentation</li>
+            <li>Match just for sigil-only recipe lines and brace runs</li>
+            <li>Parse NUL bytes in strings, comments, and shebangs</li>
+            <li>
+              Reject chained comparisons and repeated <code>&amp;&amp;</code> in
+              the grammar
+            </li>
+          </ul>
+          <p>
+            Whenever the two disagree I change the grammar, even when
+            <code>just</code>’s behavior looks odd.
+          </p>
+          <h3 id="three-ways-to-count">Three ways to count</h3>
+          <p>
+            An incremental reparse needs the edit as a byte range, and the
+            editor doesn’t count in bytes.
+          </p>
+          <p>
+            The most important file in the project might be
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/rope_ext.rs"
+              target="_blank"
+              ><code>rope_ext.rs</code></a
+            >, and all it does is convert between three ways of counting
+            characters.
+          </p>
+          <p>
+            LSP positions are a line and a column, with the column counted in
+            UTF-16 code units. That’s how JavaScript strings work, and LSP came
+            out of VS Code. (Since 3.17, client and server can negotiate another
+            encoding, but UTF-16 is the only one every client must support, and
+            the only one <code>just-lsp</code> speaks.)
+          </p>
+          <p>
+            The document text lives in a
+            <a href="https://github.com/cessen/ropey" target="_blank">Ropey</a>
+            rope, a tree-shaped string that makes edits in the middle of a
+            buffer cheap. Ropey indexes by <code>char</code>. Tree-sitter wants
+            byte offsets, plus a <code>Point</code> whose column is also in
+            bytes.
+          </p>
+          <p>
+            On ASCII text the three agree. One emoji is enough to pull them
+            apart:
+          </p>
+          <figure class="jl-figure">
+            <svg
+              class="jl-diagram"
+              viewBox="0 0 650 236"
+              role="img"
+              aria-label="The string 😀 foo measured in UTF-16 code units, chars, and bytes"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <text x="234" y="30" text-anchor="middle" class="jl-glyph">
+                😀
+              </text>
+              <text x="364" y="30" text-anchor="middle" class="jl-glyph">
+                ␣
+              </text>
+              <text x="416" y="30" text-anchor="middle" class="jl-glyph">
+                f
+              </text>
+              <text x="468" y="30" text-anchor="middle" class="jl-glyph">
+                o
+              </text>
+              <text x="520" y="30" text-anchor="middle" class="jl-glyph">
+                o
+              </text>
+              <text x="0" y="66" text-anchor="start" class="jl-name">
+                UTF-16 units
+              </text>
+              <text x="0" y="83" text-anchor="start" class="jl-note">LSP</text>
+              <rect x="130" y="50" width="104" height="38" class="jl-box" />
+              <text x="182" y="74" text-anchor="middle" class="jl-mono">0</text>
+              <rect x="234" y="50" width="104" height="38" class="jl-box" />
+              <text x="286" y="74" text-anchor="middle" class="jl-mono">1</text>
+              <rect x="338" y="50" width="52" height="38" class="jl-box" />
+              <text x="364" y="74" text-anchor="middle" class="jl-mono">2</text>
+              <rect x="390" y="50" width="52" height="38" class="jl-lit" />
+              <text x="416" y="74" text-anchor="middle" class="jl-mono">3</text>
+              <rect x="442" y="50" width="52" height="38" class="jl-lit" />
+              <text x="468" y="74" text-anchor="middle" class="jl-mono">4</text>
+              <rect x="494" y="50" width="52" height="38" class="jl-lit" />
+              <text x="520" y="74" text-anchor="middle" class="jl-mono">5</text>
+              <text x="562" y="74" text-anchor="start" class="jl-note">
+                6 units
+              </text>
+              <text x="0" y="128" text-anchor="start" class="jl-name">
+                chars
+              </text>
+              <text x="0" y="145" text-anchor="start" class="jl-note">
+                Ropey
+              </text>
+              <rect x="130" y="112" width="208" height="38" class="jl-box" />
+              <text x="234" y="136" text-anchor="middle" class="jl-mono">
+                0
+              </text>
+              <rect x="338" y="112" width="52" height="38" class="jl-box" />
+              <text x="364" y="136" text-anchor="middle" class="jl-mono">
+                1
+              </text>
+              <rect x="390" y="112" width="52" height="38" class="jl-lit" />
+              <text x="416" y="136" text-anchor="middle" class="jl-mono">
+                2
+              </text>
+              <rect x="442" y="112" width="52" height="38" class="jl-lit" />
+              <text x="468" y="136" text-anchor="middle" class="jl-mono">
+                3
+              </text>
+              <rect x="494" y="112" width="52" height="38" class="jl-lit" />
+              <text x="520" y="136" text-anchor="middle" class="jl-mono">
+                4
+              </text>
+              <text x="562" y="136" text-anchor="start" class="jl-note">
+                5 chars
+              </text>
+              <text x="0" y="190" text-anchor="start" class="jl-name">
+                bytes
+              </text>
+              <text x="0" y="207" text-anchor="start" class="jl-note">
+                tree-sitter
+              </text>
+              <rect x="130" y="174" width="52" height="38" class="jl-box" />
+              <text x="156" y="198" text-anchor="middle" class="jl-mono">
+                0
+              </text>
+              <rect x="182" y="174" width="52" height="38" class="jl-box" />
+              <text x="208" y="198" text-anchor="middle" class="jl-mono">
+                1
+              </text>
+              <rect x="234" y="174" width="52" height="38" class="jl-box" />
+              <text x="260" y="198" text-anchor="middle" class="jl-mono">
+                2
+              </text>
+              <rect x="286" y="174" width="52" height="38" class="jl-box" />
+              <text x="312" y="198" text-anchor="middle" class="jl-mono">
+                3
+              </text>
+              <rect x="338" y="174" width="52" height="38" class="jl-box" />
+              <text x="364" y="198" text-anchor="middle" class="jl-mono">
+                4
+              </text>
+              <rect x="390" y="174" width="52" height="38" class="jl-lit" />
+              <text x="416" y="198" text-anchor="middle" class="jl-mono">
+                5
+              </text>
+              <rect x="442" y="174" width="52" height="38" class="jl-lit" />
+              <text x="468" y="198" text-anchor="middle" class="jl-mono">
+                6
+              </text>
+              <rect x="494" y="174" width="52" height="38" class="jl-lit" />
+              <text x="520" y="198" text-anchor="middle" class="jl-mono">
+                7
+              </text>
+              <text x="562" y="198" text-anchor="start" class="jl-note">
+                8 bytes
+              </text>
+            </svg>
+            <figcaption>
+              The same text measured three ways. The highlighted cells are
+              <code>foo</code>, which starts at a different offset in each.
+            </figcaption>
+          </figure>
+          <p>
+            Mistakes here usually don’t crash, and on ASCII text they don’t show
+            at all. A diagnostic underlines the wrong token, or a rename edits a
+            range that’s off by one, and everything after the bad conversion
+            stays shifted until the file is reopened.
+          </p>
+          <p>
+            An incoming change gives its range as UTF-16 positions.
+            <code>build_edit</code> converts them to <code>char</code> offsets
+            for editing the rope, and to byte offsets and points for
+            tree-sitter’s <code>InputEdit</code>:
+          </p>
+          <div class="sourceCode" id="cb4">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span> build_edit<span class="op">&lt;</span><span class="ot">&#39;a</span><span class="op">&gt;</span>(</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>  <span class="op">&amp;</span><span class="kw">self</span><span class="op">,</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  change<span class="op">:</span> <span class="op">&amp;</span><span class="ot">&#39;a</span> <span class="pp">lsp::</span>TextDocumentContentChangeEvent<span class="op">,</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>) <span class="op">-&gt;</span> Edit<span class="op">&lt;</span><span class="ot">&#39;a</span><span class="op">&gt;</span> <span class="op">{</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> text <span class="op">=</span> change<span class="op">.</span>text<span class="op">.</span>as_str()<span class="op">;</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> text_end_bytes <span class="op">=</span> text<span class="op">.</span>len()<span class="op">;</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> range <span class="op">=</span> change<span class="op">.</span>range<span class="op">.</span>unwrap_or_else(<span class="op">||</span> <span class="pp">lsp::</span>Range <span class="op">{</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>    start<span class="op">:</span> <span class="kw">self</span><span class="op">.</span>byte_to_lsp_position(<span class="dv">0</span>)<span class="op">,</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>    end<span class="op">:</span> <span class="kw">self</span><span class="op">.</span>byte_to_lsp_position(<span class="kw">self</span><span class="op">.</span>len_bytes())<span class="op">,</span></span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span>)<span class="op">;</span></span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> (start<span class="op">,</span> old_end) <span class="op">=</span> (</span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a>    <span class="kw">self</span><span class="op">.</span>lsp_position_to_position(range<span class="op">.</span>start)<span class="op">,</span></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a>    <span class="kw">self</span><span class="op">.</span>lsp_position_to_position(range<span class="op">.</span>end)<span class="op">,</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a>  )<span class="op">;</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> input_edit <span class="op">=</span> InputEdit <span class="op">{</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a>    new_end_byte<span class="op">:</span> start<span class="op">.</span>byte <span class="op">+</span> text_end_bytes<span class="op">,</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a>    new_end_position<span class="op">:</span> start<span class="op">.</span>point<span class="op">.</span>advance(text<span class="op">.</span>point_delta())<span class="op">,</span></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>    old_end_byte<span class="op">:</span> old_end<span class="op">.</span>byte<span class="op">,</span></span>
+<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>    old_end_position<span class="op">:</span> old_end<span class="op">.</span>point<span class="op">,</span></span>
+<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a>    start_byte<span class="op">:</span> start<span class="op">.</span>byte<span class="op">,</span></span>
+<span id="cb4-25"><a href="#cb4-25" aria-hidden="true" tabindex="-1"></a>    start_position<span class="op">:</span> start<span class="op">.</span>point<span class="op">,</span></span>
+<span id="cb4-26"><a href="#cb4-26" aria-hidden="true" tabindex="-1"></a>  <span class="op">};</span></span>
+<span id="cb4-27"><a href="#cb4-27" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-28"><a href="#cb4-28" aria-hidden="true" tabindex="-1"></a>  Edit <span class="op">{</span></span>
+<span id="cb4-29"><a href="#cb4-29" aria-hidden="true" tabindex="-1"></a>    end_char<span class="op">:</span> old_end<span class="op">.</span><span class="dt">char</span><span class="op">,</span></span>
+<span id="cb4-30"><a href="#cb4-30" aria-hidden="true" tabindex="-1"></a>    input_edit<span class="op">,</span></span>
+<span id="cb4-31"><a href="#cb4-31" aria-hidden="true" tabindex="-1"></a>    start_char<span class="op">:</span> start<span class="op">.</span><span class="dt">char</span><span class="op">,</span></span>
+<span id="cb4-32"><a href="#cb4-32" aria-hidden="true" tabindex="-1"></a>    text<span class="op">,</span></span>
+<span id="cb4-33"><a href="#cb4-33" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb4-34"><a href="#cb4-34" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            Applying the changes is a short loop in <code>Document</code>,
+            followed by an incremental reparse:
+          </p>
+          <div class="sourceCode" id="cb5">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> change <span class="kw">in</span> content_changes <span class="op">{</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> edit <span class="op">=</span> <span class="kw">self</span><span class="op">.</span>content<span class="op">.</span>build_edit(<span class="op">&amp;</span>change)<span class="op">;</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>content<span class="op">.</span>apply_edit(<span class="op">&amp;</span>edit)<span class="op">;</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>tree<span class="op">.</span>edit(<span class="op">&amp;</span>edit<span class="op">.</span>input_edit)<span class="op">;</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb5-8"><a href="#cb5-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-9"><a href="#cb5-9" aria-hidden="true" tabindex="-1"></a><span class="kw">self</span><span class="op">.</span>parse()<span class="op">?;</span></span></code></pre>
+          </div>
+          <p>
+            Most conversions go through the <code>RopeExt</code> trait in that
+            one file, which is also where most of the edge cases are tested. A
+            position inside a surrogate pair maps to the <code>char</code> that
+            contains it.
+          </p>
+          <p>
+            A column past the end of a line is clamped to just before the line
+            break, which also lets a client send <code>u32::MAX</code> to mean
+            “end of line”. Bare carriage returns and Unicode line separators
+            have their own tests.
+          </p>
+          <h3 id="from-syntax-to-semantics">From syntax to semantics</h3>
+          <p>Tree-sitter produces a concrete syntax tree. For this recipe:</p>
+          <pre class="just"><code>build target=&#39;debug&#39;: test
+  cargo build --profile {{target}}</code></pre>
+          <p>the tree looks like this:</p>
+          <pre><code>(source_file
+  (recipe
+    (recipe_header
+      name: (identifier)
+      (parameters
+        (parameter
+          name: (identifier)
+          default: (value (string))))
+      (dependencies
+        (dependency name: (identifier))))
+    (recipe_body
+      (recipe_line
+        (text)
+        (interpolation
+          (expression (value (identifier))))))))</code></pre>
+          <p>
+            That’s fine for highlighting and folding, but answering something
+            like “which recipes does this file define, and what do they depend
+            on?” means walking a lot of nodes.
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/document.rs"
+              target="_blank"
+              ><code>Document</code></a
+            >
+            wraps the walking in methods like <code>recipes()</code>,
+            <code>variables()</code>, <code>functions()</code>,
+            <code>imports()</code>, <code>modules()</code>,
+            <code>settings()</code>, and <code>attributes()</code>. They return
+            typed values, and each value remembers its source range.
+          </p>
+          <p>
+            Code that does need the raw tree uses a small CSS-like selector
+            language through
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/node_ext.rs"
+              target="_blank"
+              ><code>NodeExt</code></a
+            >, where a leading <code>^</code> matches direct children only. This
+            doc test selects a recipe’s name and checks what it resolves to:
+          </p>
+          <div class="sourceCode" id="cb8">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> document <span class="op">=</span> <span class="pp">Document::</span>from(<span class="st">&quot;foo:</span><span class="sc">\n</span><span class="st">&quot;</span>)<span class="op">;</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> resolver <span class="op">=</span> <span class="pp">Resolver::</span>new(<span class="op">&amp;</span>document)<span class="op">;</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> root <span class="op">=</span> document<span class="op">.</span>tree<span class="op">.</span>root_node()<span class="op">;</span></span>
+<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> identifier <span class="op">=</span> root<span class="op">.</span>find(<span class="st">&quot;recipe_header &gt; identifier&quot;</span>)<span class="op">.</span>unwrap()<span class="op">;</span></span>
+<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a><span class="pp">assert!</span>(<span class="pp">matches!</span>(</span>
+<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a>  resolver<span class="op">.</span>resolve_symbol(<span class="op">&amp;</span>identifier)<span class="op">,</span></span>
+<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a>  <span class="cn">Some</span>(<span class="pp">Symbol::</span>Recipe(recipe)) <span class="cf">if</span> recipe<span class="op">.</span>name<span class="op">.</span>value <span class="op">==</span> <span class="st">&quot;foo&quot;</span><span class="op">,</span></span>
+<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>))<span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            The syntax tree is updated incrementally, and almost nothing after
+            it is. Each change rebuilds every project that contains the edited
+            file, and with it the table of which definition wins, what each name
+            refers to, and every diagnostic.
+          </p>
+          <p>
+            Rebuilding a whole project is hard to get wrong, and so far it has
+            been cheap enough. In the GitHub sample the median justfile is 42
+            lines, and on my M2 Pro 98% of the files go from an edit to fresh
+            diagnostics in 17 ms or less. (The clock runs from a
+            <code>didChange</code> that adds or removes one recipe to the
+            <code>publishDiagnostics</code> that answers it.)
+          </p>
+          <p>
+            The cost grows roughly linearly with the number of lines the server
+            re-analyzes, typically 9 to 27 ms per 1,000. In a large multi-file
+            project that is the whole project, and an edit to a small file can
+            take over 100 ms. More on that at the end.
+          </p>
+          <h3 id="projects">Projects</h3>
+          <p>
+            A justfile can <code>import</code> other files, which merges their
+            recipes and variables into the importer. It can also declare modules
+            with <code>mod</code>. A module gets a scope of its own, and its
+            recipes are run as <code>just docs build</code>. Any of these files
+            may be open in the editor with unsaved changes, or exist only on
+            disk.
+          </p>
+          <p>
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/document_store.rs"
+              target="_blank"
+              ><code>DocumentStore</code></a
+            >
+            holds every document the server knows about and tracks which are
+            open. An open buffer takes precedence over the file on disk. When
+            the buffer is closed, the store reads the file from disk again and
+            any unsaved changes are gone, the same as in the editor.
+          </p>
+          <p>
+            If the client supports it, the server also registers file watchers
+            for <code>*.just</code>, justfiles, and <code>just-lsp.toml</code>,
+            to notice changes made outside the editor, such as a
+            <code>git checkout</code>.
+          </p>
+          <p>
+            A project is a root justfile plus every file it reaches through
+            imports and modules.
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/project_loader.rs"
+              target="_blank"
+              ><code>ProjectLoader</code></a
+            >
+            builds one by starting at the root and walking depth-first:
+          </p>
+          <div class="sourceCode" id="cb9">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span> visit(<span class="op">&amp;</span><span class="kw">mut</span> <span class="kw">self</span><span class="op">,</span> uri<span class="op">:</span> <span class="op">&amp;</span><span class="pp">lsp::</span>Url) <span class="op">{</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> dependencies <span class="op">=</span> <span class="kw">self</span><span class="op">.</span>documents<span class="op">.</span>dependencies(uri)<span class="op">.</span>unwrap_or_default()<span class="op">;</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>dependencies<span class="op">.</span>insert(uri<span class="op">.</span>clone()<span class="op">,</span> dependencies<span class="op">.</span>clone())<span class="op">;</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>ancestors<span class="op">.</span>push(uri<span class="op">.</span>clone())<span class="op">;</span></span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>  <span class="cf">for</span> dependency <span class="kw">in</span> dependencies <span class="op">{</span></span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> <span class="pp">ProjectDependencyTarget::</span><span class="dt">Path</span>(target) <span class="op">=</span> <span class="op">&amp;</span>dependency<span class="op">.</span>target <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>      <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a>    <span class="op">};</span></span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="kw">self</span><span class="op">.</span>ancestors<span class="op">.</span>contains(target) <span class="op">{</span></span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>      <span class="kw">self</span></span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>circular_dependencies</span>
+<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>entry(uri<span class="op">.</span>clone())</span>
+<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>or_default()</span>
+<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>push(dependency)<span class="op">;</span></span>
+<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-20"><a href="#cb9-20" aria-hidden="true" tabindex="-1"></a>      <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb9-21"><a href="#cb9-21" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb9-22"><a href="#cb9-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-23"><a href="#cb9-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="kw">self</span><span class="op">.</span>dependencies<span class="op">.</span>contains_key(target) <span class="op">{</span></span>
+<span id="cb9-24"><a href="#cb9-24" aria-hidden="true" tabindex="-1"></a>      <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb9-25"><a href="#cb9-25" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb9-26"><a href="#cb9-26" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-27"><a href="#cb9-27" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> <span class="kw">self</span><span class="op">.</span>documents<span class="op">.</span>load(target)<span class="op">.</span>is_err() <span class="op">{</span></span>
+<span id="cb9-28"><a href="#cb9-28" aria-hidden="true" tabindex="-1"></a>      <span class="cf">if</span> <span class="op">!</span>dependency<span class="op">.</span>optional <span class="op">{</span></span>
+<span id="cb9-29"><a href="#cb9-29" aria-hidden="true" tabindex="-1"></a>        <span class="pp">warn!</span>(<span class="op">%</span>target<span class="op">,</span> <span class="st">&quot;failed to read dependency&quot;</span>)<span class="op">;</span></span>
+<span id="cb9-30"><a href="#cb9-30" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span></span>
+<span id="cb9-31"><a href="#cb9-31" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-32"><a href="#cb9-32" aria-hidden="true" tabindex="-1"></a>      <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb9-33"><a href="#cb9-33" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb9-34"><a href="#cb9-34" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-35"><a href="#cb9-35" aria-hidden="true" tabindex="-1"></a>    <span class="kw">self</span><span class="op">.</span>visit(target)<span class="op">;</span></span>
+<span id="cb9-36"><a href="#cb9-36" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb9-37"><a href="#cb9-37" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-38"><a href="#cb9-38" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>ancestors<span class="op">.</span>pop()<span class="op">;</span></span>
+<span id="cb9-39"><a href="#cb9-39" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            <code>ancestors</code> is the path from the root to the current
+            file. An import or <code>mod</code> that points back at a file on
+            that path is circular. The loader records it and moves on, and the
+            <code>circular-import</code> rule reports it later.
+          </p>
+          <p>
+            A file already reached by another path is skipped, which is why
+            <code>shared.just</code> below is loaded once even though two files
+            import it. A missing optional import (<code
+              >import? 'local.just'</code
+            >) is skipped without a warning.
+          </p>
+          <figure class="jl-figure">
+            <svg
+              class="jl-diagram"
+              viewBox="0 0 650 300"
+              role="img"
+              aria-label="A project graph with a diamond import and a module"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <marker
+                  id="jl-m3"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,0 L10,5 L0,10 z" class="jl-head" />
+                </marker>
+              </defs>
+              <line x1="0" y1="86" x2="455" y2="86" class="jl-rule jl-dashed" />
+              <line
+                x1="0"
+                y1="172"
+                x2="455"
+                y2="172"
+                class="jl-rule jl-dashed"
+              />
+              <text x="0" y="48" text-anchor="start" class="jl-note">
+                depth 0
+              </text>
+              <text x="0" y="134" text-anchor="start" class="jl-note">
+                depth 1
+              </text>
+              <text x="0" y="220" text-anchor="start" class="jl-note">
+                depth 2
+              </text>
+              <rect
+                x="205"
+                y="22"
+                width="130"
+                height="42"
+                rx="8"
+                class="jl-box jl-accent"
+              />
+              <text x="270" y="48" text-anchor="middle" class="jl-name">
+                justfile
+              </text>
+              <rect
+                x="110"
+                y="108"
+                width="130"
+                height="42"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="175" y="134" text-anchor="middle" class="jl-name">
+                build.just
+              </text>
+              <rect
+                x="300"
+                y="108"
+                width="130"
+                height="42"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="365" y="134" text-anchor="middle" class="jl-name">
+                deploy.just
+              </text>
+              <rect
+                x="205"
+                y="194"
+                width="130"
+                height="42"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="270" y="220" text-anchor="middle" class="jl-name">
+                shared.just
+              </text>
+              <line
+                x1="245"
+                y1="64"
+                x2="192"
+                y2="106"
+                class="jl-line"
+                marker-end="url(#jl-m3)"
+              />
+              <line
+                x1="295"
+                y1="64"
+                x2="348"
+                y2="106"
+                class="jl-line"
+                marker-end="url(#jl-m3)"
+              />
+              <line
+                x1="192"
+                y1="150"
+                x2="245"
+                y2="192"
+                class="jl-line"
+                marker-end="url(#jl-m3)"
+              />
+              <line
+                x1="348"
+                y1="150"
+                x2="295"
+                y2="192"
+                class="jl-line"
+                marker-end="url(#jl-m3)"
+              />
+              <path
+                d="M335 43 H575 V106"
+                class="jl-line jl-dashed"
+                marker-end="url(#jl-m3)"
+              />
+              <rect
+                x="510"
+                y="108"
+                width="130"
+                height="42"
+                rx="8"
+                class="jl-box jl-dashed"
+              />
+              <text x="575" y="134" text-anchor="middle" class="jl-name">
+                docs.just
+              </text>
+              <text x="575" y="170" text-anchor="middle" class="jl-note">
+                own scope
+              </text>
+              <line
+                x1="0"
+                y1="278"
+                x2="34"
+                y2="278"
+                class="jl-line"
+                marker-end="url(#jl-m3)"
+              />
+              <text x="42" y="282" text-anchor="start" class="jl-note">
+                import
+              </text>
+              <line
+                x1="110"
+                y1="278"
+                x2="144"
+                y2="278"
+                class="jl-line jl-dashed"
+                marker-end="url(#jl-m3)"
+              />
+              <text x="152" y="282" text-anchor="start" class="jl-note">
+                mod
+              </text>
+              <rect
+                x="206"
+                y="269"
+                width="18"
+                height="18"
+                rx="4"
+                class="jl-box jl-accent"
+              />
+              <text x="232" y="282" text-anchor="start" class="jl-note">
+                root
+              </text>
+            </svg>
+            <figcaption>
+              A project with a diamond import and a module.
+              <code>shared.just</code> is reached twice but loaded once.
+              <code>docs.just</code> is a module, so it has a scope of its own
+              and starts again at depth 0.
+            </figcaption>
+          </figure>
+          <p>
+            A second pass, <code>ImportScope</code>, walks imports only, once
+            from the root and once from each module. It records the order the
+            files are reached in and each file’s load depth, the number of
+            imports on the path that first reaches it. The root’s walk gives the
+            depths 0, 1, and 2 in the figure. The next section uses both the
+            order and the depth.
+          </p>
+          <p>
+            All of this loading happens inside the
+            <code>workspace.change</code> that <code>did_change</code> called in
+            <a href="#the-server">The server</a>. It applies the edit to the
+            document, with the loop from
+            <a href="#three-ways-to-count">Three ways to count</a>, and then
+            rebuilds every project that includes the file:
+          </p>
+          <div class="sourceCode" id="cb10">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">pub</span> <span class="kw">fn</span> change(</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>  <span class="op">&amp;</span><span class="kw">mut</span> <span class="kw">self</span><span class="op">,</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>  params<span class="op">:</span> <span class="pp">lsp::</span>DidChangeTextDocumentParams<span class="op">,</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>) <span class="op">-&gt;</span> <span class="dt">Result</span><span class="op">&lt;</span><span class="dt">bool</span><span class="op">&gt;</span> <span class="op">{</span></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> uri <span class="op">=</span> <span class="op">&amp;</span>params<span class="op">.</span>text_document<span class="op">.</span>uri<span class="op">;</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="op">!</span><span class="kw">self</span><span class="op">.</span>documents<span class="op">.</span>is_open(uri) <span class="op">{</span></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> <span class="cn">Ok</span>(<span class="cn">false</span>)<span class="op">;</span></span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> roots <span class="op">=</span> <span class="kw">self</span><span class="op">.</span>affected_roots(uri)<span class="op">;</span></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>documents<span class="op">.</span>change(params)<span class="op">?;</span></span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">self</span><span class="op">.</span>load_projects(roots<span class="op">,</span> <span class="cn">false</span>)<span class="op">?;</span></span>
+<span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a>  <span class="cn">Ok</span>(<span class="cn">true</span>)</span>
+<span id="cb10-18"><a href="#cb10-18" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            Projects with no open documents are dropped, and closed documents
+            that no remaining project uses are evicted.
+          </p>
+          <p>
+            <code>change</code> returns <code>true</code>, so
+            <code>update</code> calls <code>publish_diagnostics</code>. The last
+            two stages, <code>ModuleView</code> and <code>Analyzer</code>, run
+            from there under the read lock.
+          </p>
+          <h3 id="which-definition-wins">Which definition wins?</h3>
+          <p>
+            Once a project spans several files, the same name can be defined
+            more than once. One definition can be marked
+            <code>[linux]</code> and another <code>[macos]</code>. With
+            <code>set allow-duplicate-recipes</code>, the root can override a
+            recipe from an import, and two imports can both define
+            <code>build</code>. Without the setting those two are errors, in
+            <code>just</code> and in the <code>duplicate-recipe</code> rule.
+          </p>
+          <p>
+            Hover, go to definition, and every rule have to agree on which
+            definition is in effect, and it has to be the one
+            <code>just</code> would run.
+          </p>
+          <p>
+            A <code>ModuleView</code> is the analysis’s view of one module,
+            where the root justfile counts as a module too. It holds the
+            module’s file, the files it pulls in through imports, and a table of
+            the symbols they define.
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/declarations.rs"
+              target="_blank"
+              ><code>Declarations::new</code></a
+            >
+            decides which definition goes in the table by giving each one a sort
+            key:
+          </p>
+          <div class="sourceCode" id="cb11">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>keys<span class="op">.</span>push((</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>  declaration<span class="op">.</span>is_enabled()<span class="op">,</span></span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>  Reverse(document<span class="op">.</span>load_depth)<span class="op">,</span></span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a>  order<span class="op">,</span></span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a>  declaration<span class="op">.</span>range()<span class="op">.</span>start<span class="op">,</span></span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>))<span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            For each name, the definition with the largest key wins. In order of
+            importance, the fields are:
+          </p>
+          <ol type="1">
+            <li>
+              Whether the definition is enabled. On macOS, a recipe marked
+              <code>[macos]</code> beats one marked <code>[linux]</code>.
+            </li>
+            <li>
+              Load depth, reversed. The root beats its imports, and a direct
+              import beats a nested one.
+            </li>
+            <li>
+              Load order, for files at the same depth.
+              <code>ImportScope</code> keeps pending imports on a stack, so the
+              import written first is walked last, and the file walked last
+              wins.
+            </li>
+            <li>Position in the file. The later definition wins.</li>
+          </ol>
+          <p>
+            Each field has its own test, with names like
+            <code>equal_depth_imports_use_lifo_precedence</code> and
+            <code>root_overrides_imported_declarations</code>.
+          </p>
+          <h3 id="names">Names</h3>
+          <p>
+            The table settles which definition a name can refer to. What an
+            identifier refers to also depends on where it sits, and scoping in
+            <code>just</code> has a few cases that are easy to get wrong. Take
+            parameter defaults:
+          </p>
+          <pre class="just"><code>target := &quot;prod&quot;
+
+deploy target=target mode=target:
+  ./deploy {{target}} {{mode}}</code></pre>
+          <p>
+            In <code>target=target</code>, the default is the global
+            <code>target</code>, because a parameter isn’t in scope inside its
+            own default. In <code>mode=target</code>, it’s the parameter
+            <code>target</code>, because earlier parameters are visible to later
+            defaults. Inside the body, the parameter <code>target</code> shadows
+            the global.
+          </p>
+          <p>
+            Working out what each identifier refers to is called binding.
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/bindings.rs"
+              target="_blank"
+              ><code>Bindings</code></a
+            >
+            ties identifiers in a document to a recipe, variable, parameter,
+            function, or builtin, or marks them unresolved. It gets parameter
+            defaults right by resolving each default against the parameters seen
+            so far, and only then adding the current one:
+          </p>
+          <div class="sourceCode" id="cb13">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> <span class="kw">mut</span> locals <span class="op">=</span> <span class="pp">Vec::</span>new()<span class="op">;</span></span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="co">// ...</span></span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> node <span class="kw">in</span> parameters_node<span class="op">.</span>find_all(<span class="st">&quot;^parameter, ^variadic_parameter&quot;</span>) <span class="op">{</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> <span class="cn">Some</span>(parameter_node) <span class="op">=</span> <span class="pp">Parameter::</span>unwrap_variadic(<span class="op">&amp;</span>node) <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a>    <span class="cf">continue</span><span class="op">;</span></span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a>  <span class="op">};</span></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-10"><a href="#cb13-10" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="kw">let</span> <span class="cn">Some</span>(default_node) <span class="op">=</span> parameter_node<span class="op">.</span>child_by_field_name(<span class="st">&quot;default&quot;</span>) <span class="op">{</span></span>
+<span id="cb13-11"><a href="#cb13-11" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> identifier <span class="kw">in</span> document<span class="op">.</span>get_expression_identifiers(<span class="op">&amp;</span>default_node) <span class="op">{</span></span>
+<span id="cb13-12"><a href="#cb13-12" aria-hidden="true" tabindex="-1"></a>      <span class="kw">self</span><span class="op">.</span>expression(view<span class="op">,</span> document<span class="op">,</span> globals<span class="op">,</span> identifier<span class="op">,</span> <span class="op">&amp;</span>locals)<span class="op">;</span></span>
+<span id="cb13-13"><a href="#cb13-13" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb13-14"><a href="#cb13-14" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb13-15"><a href="#cb13-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-16"><a href="#cb13-16" aria-hidden="true" tabindex="-1"></a>  <span class="co">// ...</span></span>
+<span id="cb13-17"><a href="#cb13-17" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb13-18"><a href="#cb13-18" aria-hidden="true" tabindex="-1"></a>  locals<span class="op">.</span>push((name<span class="op">,</span> binding))<span class="op">;</span></span>
+<span id="cb13-19"><a href="#cb13-19" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            Attribute arguments have scopes too. Some can see every parameter
+            and some only globals, while the <code>value</code> of an
+            <code>[arg(...)]</code> sees just the parameters before the one it
+            describes. Each attribute’s entry in
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/builtins.rs"
+              target="_blank"
+              ><code>BUILTINS</code></a
+            >, a hand-written table of 173 attributes, functions, constants, and
+            settings, records the scope of each argument.
+          </p>
+          <p>
+            An identifier that doesn’t resolve becomes a diagnostic, and so does
+            a dependency on a recipe that doesn’t exist. If a known name is
+            within edit distance two, the diagnostic suggests it and offers a
+            quick fix. For <code>buld</code>, the suggestion is
+            <code>build</code>:
+          </p>
+          <div class="sourceCode" id="cb14">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span> find_suggestion<span class="op">&lt;</span><span class="ot">&#39;a</span><span class="op">&gt;</span>(</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>  <span class="op">&amp;</span><span class="kw">self</span><span class="op">,</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>  candidates<span class="op">:</span> <span class="kw">impl</span> <span class="bu">IntoIterator</span><span class="op">&lt;</span>Item <span class="op">=</span> <span class="op">&amp;</span><span class="ot">&#39;a</span> <span class="dt">str</span><span class="op">&gt;,</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>) <span class="op">-&gt;</span> <span class="dt">Option</span><span class="op">&lt;</span><span class="dt">String</span><span class="op">&gt;</span> <span class="op">{</span></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>  candidates</span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>into_iter()</span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>map(<span class="op">|</span>candidate<span class="op">|</span> (<span class="pp">strsim::</span>levenshtein(<span class="kw">self</span><span class="op">,</span> candidate)<span class="op">,</span> candidate))</span>
+<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>filter(<span class="op">|</span>(distance<span class="op">,</span> _)<span class="op">|</span> <span class="op">*</span>distance <span class="op">&lt;</span> <span class="dv">3</span>)</span>
+<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>min_by(<span class="op">|</span>(left_distance<span class="op">,</span> left)<span class="op">,</span> (right_distance<span class="op">,</span> right)<span class="op">|</span> <span class="op">{</span></span>
+<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a>      left_distance</span>
+<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>cmp(right_distance)</span>
+<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a>        <span class="op">.</span>then_with(<span class="op">||</span> left<span class="op">.</span>cmp(right))</span>
+<span id="cb14-13"><a href="#cb14-13" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span>)</span>
+<span id="cb14-14"><a href="#cb14-14" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>map(<span class="op">|</span>(_<span class="op">,</span> candidate)<span class="op">|</span> candidate<span class="op">.</span>to_owned())</span>
+<span id="cb14-15"><a href="#cb14-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            Ties go to the candidate that sorts first, so the same typo always
+            gets the same suggestion.
+          </p>
+          <h3 id="rules">Rules</h3>
+          <p>
+            The last stage is the <code>Analyzer</code>. It runs 61 rules, one
+            per file in
+            <a
+              href="https://github.com/terror/just-lsp/tree/master/src/rule"
+              target="_blank"
+              ><code>src/rule/</code></a
+            >. They catch undefined names, dependency cycles, duplicate
+            definitions, unused variables and parameters, misplaced attributes,
+            settings with the wrong type, deprecated functions, and unstable
+            features used without <code>set unstable</code>.
+          </p>
+          <p>
+            Each rule is declared with a macro. This is the one that catches
+            <code>buld</code>:
+          </p>
+          <div class="sourceCode" id="cb15">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="pp">define_rule!</span> <span class="op">{</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>  UnresolvedDependencyRule <span class="op">{</span></span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>    id<span class="op">:</span> <span class="st">&quot;unresolved-dependency&quot;</span><span class="op">,</span></span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>    title<span class="op">:</span> <span class="st">&quot;missing dependency&quot;</span><span class="op">,</span></span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a>    severity<span class="op">:</span> <span class="bu">Error</span><span class="op">,</span></span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb15-7"><a href="#cb15-7" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb15-8"><a href="#cb15-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-9"><a href="#cb15-9" aria-hidden="true" tabindex="-1"></a><span class="kw">impl</span> UnresolvedDependencyRule <span class="op">{</span></span>
+<span id="cb15-10"><a href="#cb15-10" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fn</span> run(context<span class="op">:</span> <span class="op">&amp;</span>RuleContext<span class="op">&lt;</span><span class="ot">&#39;_</span><span class="op">&gt;</span>) <span class="op">-&gt;</span> <span class="dt">Vec</span><span class="op">&lt;</span>Diagnostic<span class="op">&gt;</span> <span class="op">{</span></span>
+<span id="cb15-11"><a href="#cb15-11" aria-hidden="true" tabindex="-1"></a>    context</span>
+<span id="cb15-12"><a href="#cb15-12" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>recipes(<span class="pp">Scope::</span>Local)</span>
+<span id="cb15-13"><a href="#cb15-13" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>flat_map(<span class="op">|</span>recipe<span class="op">|</span> <span class="op">&amp;</span>recipe<span class="op">.</span>dependencies)</span>
+<span id="cb15-14"><a href="#cb15-14" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>filter_map(<span class="op">|</span>dependency<span class="op">|</span> <span class="op">{</span></span>
+<span id="cb15-15"><a href="#cb15-15" aria-hidden="true" tabindex="-1"></a>        <span class="kw">let</span> path <span class="op">=</span> <span class="op">&amp;</span>dependency<span class="op">.</span>name<span class="op">;</span></span>
+<span id="cb15-16"><a href="#cb15-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-17"><a href="#cb15-17" aria-hidden="true" tabindex="-1"></a>        <span class="cn">Some</span>(<span class="cf">match</span> context<span class="op">.</span>unresolved_recipe(path)<span class="op">?</span> <span class="op">{</span></span>
+<span id="cb15-18"><a href="#cb15-18" aria-hidden="true" tabindex="-1"></a>          <span class="pp">UnresolvedRecipe::</span>Module(segment) <span class="op">=&gt;</span> <span class="pp">Diagnostic::</span>new(</span>
+<span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a>            <span class="pp">format!</span>(<span class="st">&quot;Module `{}` not found&quot;</span><span class="op">,</span> segment<span class="op">.</span>value)<span class="op">,</span></span>
+<span id="cb15-20"><a href="#cb15-20" aria-hidden="true" tabindex="-1"></a>            segment<span class="op">.</span>range<span class="op">,</span></span>
+<span id="cb15-21"><a href="#cb15-21" aria-hidden="true" tabindex="-1"></a>          )<span class="op">,</span></span>
+<span id="cb15-22"><a href="#cb15-22" aria-hidden="true" tabindex="-1"></a>          <span class="pp">UnresolvedRecipe::</span>Recipe <span class="op">{</span> suggestion<span class="op">:</span> <span class="cn">None</span> <span class="op">}</span> <span class="op">=&gt;</span> <span class="pp">Diagnostic::</span>new(</span>
+<span id="cb15-23"><a href="#cb15-23" aria-hidden="true" tabindex="-1"></a>            <span class="pp">format!</span>(<span class="st">&quot;Recipe `{path}` not found&quot;</span>)<span class="op">,</span></span>
+<span id="cb15-24"><a href="#cb15-24" aria-hidden="true" tabindex="-1"></a>            dependency<span class="op">.</span>range<span class="op">,</span></span>
+<span id="cb15-25"><a href="#cb15-25" aria-hidden="true" tabindex="-1"></a>          )<span class="op">,</span></span>
+<span id="cb15-26"><a href="#cb15-26" aria-hidden="true" tabindex="-1"></a>          <span class="pp">UnresolvedRecipe::</span>Recipe <span class="op">{</span></span>
+<span id="cb15-27"><a href="#cb15-27" aria-hidden="true" tabindex="-1"></a>            suggestion<span class="op">:</span> <span class="cn">Some</span>(suggestion)<span class="op">,</span></span>
+<span id="cb15-28"><a href="#cb15-28" aria-hidden="true" tabindex="-1"></a>          <span class="op">}</span> <span class="op">=&gt;</span> <span class="pp">Diagnostic::</span>new(</span>
+<span id="cb15-29"><a href="#cb15-29" aria-hidden="true" tabindex="-1"></a>            <span class="pp">format!</span>(<span class="st">&quot;Recipe `{path}` not found. Did you mean `{suggestion}`?&quot;</span>)<span class="op">,</span></span>
+<span id="cb15-30"><a href="#cb15-30" aria-hidden="true" tabindex="-1"></a>            dependency<span class="op">.</span>range<span class="op">,</span></span>
+<span id="cb15-31"><a href="#cb15-31" aria-hidden="true" tabindex="-1"></a>          )</span>
+<span id="cb15-32"><a href="#cb15-32" aria-hidden="true" tabindex="-1"></a>          <span class="op">.</span>quickfix(<span class="pp">Quickfix::</span>replacement(</span>
+<span id="cb15-33"><a href="#cb15-33" aria-hidden="true" tabindex="-1"></a>            path<span class="op">.</span>name()<span class="op">,</span></span>
+<span id="cb15-34"><a href="#cb15-34" aria-hidden="true" tabindex="-1"></a>            suggestion<span class="op">.</span>name()<span class="op">.</span>value<span class="op">.</span>clone()<span class="op">,</span></span>
+<span id="cb15-35"><a href="#cb15-35" aria-hidden="true" tabindex="-1"></a>          ))<span class="op">,</span></span>
+<span id="cb15-36"><a href="#cb15-36" aria-hidden="true" tabindex="-1"></a>        <span class="op">}</span>)</span>
+<span id="cb15-37"><a href="#cb15-37" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span>)</span>
+<span id="cb15-38"><a href="#cb15-38" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>collect()</span>
+<span id="cb15-39"><a href="#cb15-39" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb15-40"><a href="#cb15-40" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre>
+          </div>
+          <p>
+            The macro generates the <code>Rule</code> impl and registers the
+            rule with
+            <a href="https://github.com/dtolnay/inventory" target="_blank"
+              ><code>inventory</code></a
+            >:
+          </p>
+          <div class="sourceCode" id="cb16">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="pp">inventory::submit!</span>(<span class="op">&amp;$</span>name <span class="kw">as</span> <span class="op">&amp;</span><span class="kw">dyn</span> Rule)<span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            <code>inventory</code> collects the registrations at startup, before
+            <code>main</code> runs. There’s no table of rules to keep in sync,
+            so adding a rule means adding a file and its <code>mod</code> line.
+            The analyzer runs whatever was registered:
+          </p>
+          <div class="sourceCode" id="cb17">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> context <span class="op">=</span> <span class="pp">RuleContext::</span>new(<span class="op">&amp;</span><span class="kw">self</span><span class="op">.</span>view)<span class="op">;</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> <span class="kw">default</span> <span class="op">=</span> <span class="pp">Config::</span><span class="kw">default</span>()<span class="op">;</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-5"><a href="#cb17-5" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> config <span class="op">=</span> <span class="kw">self</span><span class="op">.</span>config<span class="op">.</span>unwrap_or(<span class="op">&amp;</span><span class="kw">default</span>)<span class="op">;</span></span>
+<span id="cb17-6"><a href="#cb17-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-7"><a href="#cb17-7" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> <span class="kw">mut</span> diagnostics <span class="op">=</span> <span class="pp">inventory::iter::</span><span class="op">&lt;&amp;</span><span class="kw">dyn</span> Rule<span class="op">&gt;</span></span>
+<span id="cb17-8"><a href="#cb17-8" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>into_iter()</span>
+<span id="cb17-9"><a href="#cb17-9" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>flat_map(<span class="op">|</span>rule<span class="op">|</span> <span class="op">{</span></span>
+<span id="cb17-10"><a href="#cb17-10" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> <span class="cn">Some</span>(severity) <span class="op">=</span></span>
+<span id="cb17-11"><a href="#cb17-11" aria-hidden="true" tabindex="-1"></a>      config<span class="op">.</span>rule_config(rule<span class="op">.</span>id())<span class="op">.</span>severity(rule<span class="op">.</span>severity())</span>
+<span id="cb17-12"><a href="#cb17-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb17-13"><a href="#cb17-13" aria-hidden="true" tabindex="-1"></a>      <span class="cf">return</span> <span class="pp">Vec::</span>new()<span class="op">;</span></span>
+<span id="cb17-14"><a href="#cb17-14" aria-hidden="true" tabindex="-1"></a>    <span class="op">};</span></span>
+<span id="cb17-15"><a href="#cb17-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-16"><a href="#cb17-16" aria-hidden="true" tabindex="-1"></a>    rule</span>
+<span id="cb17-17"><a href="#cb17-17" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>run(<span class="op">&amp;</span>context)</span>
+<span id="cb17-18"><a href="#cb17-18" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>into_iter()</span>
+<span id="cb17-19"><a href="#cb17-19" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>map(<span class="op">|</span>diagnostic<span class="op">|</span> Diagnostic <span class="op">{</span></span>
+<span id="cb17-20"><a href="#cb17-20" aria-hidden="true" tabindex="-1"></a>        id<span class="op">:</span> rule<span class="op">.</span>id()<span class="op">,</span></span>
+<span id="cb17-21"><a href="#cb17-21" aria-hidden="true" tabindex="-1"></a>        display<span class="op">:</span> rule<span class="op">.</span>title()<span class="op">,</span></span>
+<span id="cb17-22"><a href="#cb17-22" aria-hidden="true" tabindex="-1"></a>        severity<span class="op">,</span></span>
+<span id="cb17-23"><a href="#cb17-23" aria-hidden="true" tabindex="-1"></a>        <span class="op">..</span>diagnostic</span>
+<span id="cb17-24"><a href="#cb17-24" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span>)</span>
+<span id="cb17-25"><a href="#cb17-25" aria-hidden="true" tabindex="-1"></a>      <span class="op">.</span>collect()</span>
+<span id="cb17-26"><a href="#cb17-26" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span>)</span>
+<span id="cb17-27"><a href="#cb17-27" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span><span class="pp">collect::</span><span class="op">&lt;</span><span class="dt">Vec</span><span class="op">&lt;</span>_<span class="op">&gt;&gt;</span>()<span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            Several rules need the same facts: bindings, attributes, function
+            calls, which definitions are used. <code>RuleContext</code> gathers
+            these once per analysis pass and shares them.
+          </p>
+          <p>
+            You can change a rule’s severity, or turn it off, in your editor
+            settings or in a <code>just-lsp.toml</code> beside the root justfile
+            or in a directory above it:
+          </p>
+          <div class="sourceCode" id="cb18">
+            <pre
+              class="sourceCode toml"
+            ><code class="sourceCode toml"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[rules]</span></span>
+<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a><span class="dt">unused-recipe-parameter</span> <span class="op">=</span> <span class="st">&quot;off&quot;</span></span>
+<span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a><span class="dt">unresolved-dependency</span> <span class="op">=</span> <span class="st">&quot;warning&quot;</span></span></code></pre>
+          </div>
+          <p>
+            The rules have documentation pages that state their default
+            severity. A test reads those pages and fails if one disagrees with
+            the code.
+          </p>
+          <h3 id="cycles">Cycles</h3>
+          <p>
+            Circular imports were found by the loader, back in
+            <a href="#projects">Projects</a>, so their rule only has to report
+            them. Cycles between recipes have to be searched for:
+          </p>
+          <pre class="just"><code>foo: bar
+bar: baz
+baz: bar</code></pre>
+          <p>
+            The simplest check, flagging every recipe that can reach a cycle,
+            would also report <code>foo</code>, which only depends on the cycle.
+            The diagnostics should go on <code>bar</code> and <code>baz</code>,
+            since those are the recipes you’d have to edit.
+          </p>
+          <figure class="jl-figure">
+            <svg
+              class="jl-diagram"
+              viewBox="0 0 650 200"
+              role="img"
+              aria-label="Only recipes inside a strongly connected component are reported"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <marker
+                  id="jl-m4"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,0 L10,5 L0,10 z" class="jl-head" />
+                </marker>
+              </defs>
+              <rect
+                x="225"
+                y="34"
+                width="410"
+                height="150"
+                rx="14"
+                class="jl-frame jl-accent jl-dashed"
+              />
+              <text x="430" y="24" text-anchor="middle" class="jl-note">
+                strongly connected component
+              </text>
+              <rect
+                x="20"
+                y="66"
+                width="120"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="80" y="93" text-anchor="middle" class="jl-name">
+                foo
+              </text>
+              <rect
+                x="255"
+                y="66"
+                width="120"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="315" y="93" text-anchor="middle" class="jl-name">
+                bar
+              </text>
+              <rect
+                x="485"
+                y="66"
+                width="120"
+                height="44"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="545" y="93" text-anchor="middle" class="jl-name">
+                baz
+              </text>
+              <line
+                x1="140"
+                y1="88"
+                x2="253"
+                y2="88"
+                class="jl-line"
+                marker-end="url(#jl-m4)"
+              />
+              <text x="181" y="80" text-anchor="middle" class="jl-note">
+                depends on
+              </text>
+              <path
+                d="M375 78 C410 52 450 52 483 78"
+                class="jl-line"
+                marker-end="url(#jl-m4)"
+              />
+              <path
+                d="M485 98 C450 124 410 124 377 98"
+                class="jl-line"
+                marker-end="url(#jl-m4)"
+              />
+              <text x="80" y="134" text-anchor="middle" class="jl-note">
+                not reported
+              </text>
+              <text x="315" y="148" text-anchor="middle" class="jl-mono jl-hot">
+                bar → baz → bar
+              </text>
+              <text x="545" y="148" text-anchor="middle" class="jl-mono jl-hot">
+                baz → bar → baz
+              </text>
+              <text x="315" y="168" text-anchor="middle" class="jl-note">
+                reported
+              </text>
+              <text x="545" y="168" text-anchor="middle" class="jl-note">
+                reported
+              </text>
+            </svg>
+            <figcaption>
+              <code>foo</code> depends on a cycle but is not part of one, so
+              only <code>bar</code> and <code>baz</code> are reported.
+            </figcaption>
+          </figure>
+          <p>
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/graph.rs"
+              target="_blank"
+              ><code>Graph</code></a
+            >
+            finds
+            <a
+              href="https://en.wikipedia.org/wiki/Strongly_connected_component"
+              target="_blank"
+              >strongly connected components</a
+            >
+            with Kosaraju’s algorithm, written iteratively so that a long
+            dependency chain can’t overflow the stack.
+          </p>
+          <p>
+            A recipe is reported only if one of its own dependencies is in the
+            same component. A breadth-first search from the first such
+            dependency finds the shortest path back to the recipe, and that path
+            goes in the message:
+          </p>
+          <pre><code>Recipe `bar` has circular dependency `bar -&gt; baz -&gt; bar`</code></pre>
+          <p>
+            Cycles between variables, as in <code>a := b</code> and
+            <code>b := a</code>, are found with the same
+            <code>Graph</code> type.
+          </p>
+          <h3 id="one-file-many-projects">One file, many projects</h3>
+          <p>
+            So far each file has been analyzed as part of one project. A file
+            can belong to more than one. Suppose <code>shared.just</code> is
+            imported by two roots, <code>./justfile</code> and
+            <code>./api/justfile</code>. The two projects can have different
+            variables in scope, and a reference in <code>shared.just</code> may
+            resolve in one and fail in the other.
+          </p>
+          <p>
+            The workspace analyzes the file once for every project and module
+            that loads it and combines the results with
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/diagnostic.rs"
+              target="_blank"
+              ><code>Diagnostic::merge</code></a
+            >. It keeps the diagnostics from every pass, minus duplicates, and
+            keeps a quick fix only if every pass proposes it.
+          </p>
+          <figure class="jl-figure">
+            <svg
+              class="jl-diagram"
+              viewBox="0 0 650 220"
+              role="img"
+              aria-label="Merging the diagnostics of a file shared by two projects"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <defs>
+                <marker
+                  id="jl-m5"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M0,0 L10,5 L0,10 z" class="jl-head" />
+                </marker>
+              </defs>
+              <rect
+                x="5"
+                y="10"
+                width="190"
+                height="86"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="100" y="36" text-anchor="middle" class="jl-name">
+                in ./justfile
+              </text>
+              <text x="100" y="60" text-anchor="middle" class="jl-mono">
+                version not found
+              </text>
+              <text x="100" y="80" text-anchor="middle" class="jl-note">
+                fix: rename to versions
+              </text>
+              <rect
+                x="5"
+                y="124"
+                width="190"
+                height="86"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="100" y="150" text-anchor="middle" class="jl-name">
+                in ./api/justfile
+              </text>
+              <text x="100" y="174" text-anchor="middle" class="jl-mono">
+                no diagnostics
+              </text>
+              <text x="100" y="194" text-anchor="middle" class="jl-note">
+                version is defined here
+              </text>
+              <rect
+                x="245"
+                y="67"
+                width="160"
+                height="86"
+                rx="8"
+                class="jl-box"
+              />
+              <text x="325" y="93" text-anchor="middle" class="jl-mono">
+                Diagnostic::merge
+              </text>
+              <text x="325" y="117" text-anchor="middle" class="jl-note">
+                diagnostics: union
+              </text>
+              <text x="325" y="135" text-anchor="middle" class="jl-note">
+                fixes: intersection
+              </text>
+              <line
+                x1="195"
+                y1="53"
+                x2="243"
+                y2="92"
+                class="jl-line"
+                marker-end="url(#jl-m5)"
+              />
+              <line
+                x1="195"
+                y1="167"
+                x2="243"
+                y2="128"
+                class="jl-line"
+                marker-end="url(#jl-m5)"
+              />
+              <line
+                x1="405"
+                y1="110"
+                x2="453"
+                y2="110"
+                class="jl-line"
+                marker-end="url(#jl-m5)"
+              />
+              <rect
+                x="455"
+                y="67"
+                width="190"
+                height="86"
+                rx="8"
+                class="jl-box jl-accent"
+              />
+              <text x="550" y="93" text-anchor="middle" class="jl-name">
+                shown in shared.just
+              </text>
+              <text x="550" y="117" text-anchor="middle" class="jl-mono">
+                version not found
+              </text>
+              <text x="550" y="137" text-anchor="middle" class="jl-note">
+                no quick fix
+              </text>
+            </svg>
+            <figcaption>
+              Diagnostics are unioned and quick fixes are intersected.
+            </figcaption>
+          </figure>
+          <p>
+            Here, renaming <code>version</code> to <code>versions</code> would
+            fix <code>./justfile</code> and break <code>./api/justfile</code>,
+            so the diagnostic appears without a fix.
+          </p>
+          <p>
+            That’s the end of the pipeline. The merged diagnostics go back to
+            <code>publish_diagnostics</code>, which sends the editor a
+            <code>publishDiagnostics</code> for the edited file, and
+            <code>buld</code> gets its underline.
+          </p>
+          <h3 id="everything-else">Everything else</h3>
+          <p>
+            The other features are requests. They take the read lock and mostly
+            answer from the documents and projects the last edit left behind.
+          </p>
+          <p>
+            For builtins, hover and completion read from the
+            <code>BUILTINS</code> table. Each entry has Markdown documentation,
+            and attributes and functions have a signature. Attribute entries
+            also record where the attribute is allowed, and the rules read the
+            same data.
+          </p>
+          <p>
+            Go to definition, find references, and rename go through
+            <a
+              href="https://github.com/terror/just-lsp/blob/master/src/resolver.rs"
+              target="_blank"
+              ><code>Resolver</code></a
+            >, which maps an identifier to a <code>Symbol</code> and then to
+            every place that symbol appears, in any file of the project.
+          </p>
+          <p>
+            Semantic tokens come from <code>tree-sitter-highlight</code>. It
+            runs the grammar’s <code>highlights.scm</code> queries, the kind
+            editors use for tree-sitter highlighting, and maps the results onto
+            LSP token types. You get that highlighting whether or not your
+            editor ships a tree-sitter grammar for <code>just</code>.
+          </p>
+          <p>
+            <code>just</code> already has a formatter, and I didn’t want a
+            second one that could disagree with it. So formatting writes the
+            buffer to a temporary file next to the original and runs
+            <code>just --fmt</code> on it. The cost is that formatting only
+            works if <code>just</code> is on your <code>PATH</code>.
+          </p>
+          <p>
+            Code lenses put a Run button above each recipe. Clicking it runs
+            <code>just --justfile &lt;path&gt; &lt;recipe&gt;</code> and streams
+            the output into a buffer in the editor. Recipes with required
+            arguments can’t be run this way yet.
+          </p>
+          <p>
+            Other requests include document links, document symbols, folding
+            ranges, selection ranges, and workspace symbols.
+          </p>
+          <h3 id="outside-the-editor">Outside the editor</h3>
+          <p>
+            The analysis doesn’t depend on an editor. It’s also available as a
+            subcommand and as a WebAssembly module.
+          </p>
+          <p>
+            <code>just-lsp analyze</code> runs the rules on a justfile and
+            prints the results with
+            <a href="https://github.com/zesterer/ariadne" target="_blank"
+              >ariadne</a
+            >:
+          </p>
+          <pre><code>warning[unused-variable]: unused variable
+   ╭─[ justfile:1:1 ]
+   │
+ 1 │ version := &quot;1.0&quot;
+   │ ───┬───
+   │    ╰───── Variable `version` appears unused
+───╯
+error[unresolved-dependency]: missing dependency
+   ╭─[ justfile:3:8 ]
+   │
+ 3 │ build: compile
+   │        ───┬───
+   │           ╰───── Recipe `compile` not found
+───╯
+error[unresolved-dependency]: missing dependency
+   ╭─[ justfile:6:7 ]
+   │
+ 6 │ test: buld
+   │       ──┬─
+   │         ╰─── Recipe `buld` not found. Did you mean `build`?
+───╯
+error[undefined-identifier]: undefined identifier
+    ╭─[ justfile:10:25 ]
+    │
+ 10 │   ./deploy {{target}} {{verison}}
+    │                         ───┬───
+    │                            ╰───── Variable `verison` not found. Did you mean `version`?
+────╯</code></pre>
+          <p>
+            The third diagnostic is the <code>buld</code> from the start of this
+            post. The command exits with a non-zero status if there are errors,
+            so it can run in CI.
+          </p>
+          <p>
+            <a
+              href="https://github.com/terror/just-lsp/tree/master/crates/just-lsp-wasm"
+              target="_blank"
+              ><code>just-lsp-wasm</code></a
+            >
+            wraps <code>Analyzer</code> and <code>Resolver</code> with
+            <code>wasm-bindgen</code>, and
+            <a href="https://github.com/1Password/typeshare" target="_blank"
+              >typeshare</a
+            >
+            generates matching TypeScript types. The
+            <a href="https://www.just-lsp.systems/playground" target="_blank"
+              >playground</a
+            >
+            on the website uses it to show diagnostics, hovers, and quick fixes
+            in the browser, without a server.
+          </p>
+          <h3 id="testing">Testing</h3>
+          <p>
+            Most of the bugs I’ve fixed came from two parts interacting: an
+            emoji inside an edit, an imported file open with unsaved changes, a
+            diamond import, a parameter default that refers to an earlier
+            parameter. Tests at a single level wouldn’t catch those.
+          </p>
+          <p>
+            The lowest level covers the primitives: Unicode conversions, rope
+            edits, range math, and the selector language. Above that, rules are
+            tested with an <code>AnalyzerTest</code> builder that takes a
+            justfile, any other files it needs, and the exact diagnostics
+            expected. This one is from <code>unresolved-dependency</code>:
+          </p>
+          <div class="sourceCode" id="cb22">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="pp">AnalyzerTest::</span>new(<span class="pp">indoc!</span> <span class="op">{</span></span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="st">  foo:</span></span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a><span class="st">    echo </span><span class="sc">\&quot;</span><span class="st">foo</span><span class="sc">\&quot;</span></span>
+<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a><span class="st">  bar: baz</span></span>
+<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a><span class="st">    echo </span><span class="sc">\&quot;</span><span class="st">bar</span><span class="sc">\&quot;</span></span>
+<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;</span></span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a><span class="op">}</span>)</span>
+<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a><span class="op">.</span>error(</span>
+<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;Recipe `baz` not found. Did you mean `bar`?&quot;</span><span class="op">,</span></span>
+<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a>  <span class="pp">lsp::Range::</span>at(<span class="dv">3</span><span class="op">,</span> <span class="dv">5</span><span class="op">,</span> <span class="dv">3</span><span class="op">,</span> <span class="dv">8</span>)<span class="op">,</span></span>
+<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a><span class="op">.</span>run()<span class="op">;</span></span></code></pre>
+          </div>
+          <p>
+            Protocol tests use a <code>Test</code> builder that drives a real
+            server through <code>tower-test</code>. Each one sends a sequence of
+            opens, changes, closes, saves, and file-watch events, and checks
+            every response.
+          </p>
+          <p>
+            In this one, a justfile imports <code>foo.just</code>, which imports
+            <code>bar.just</code>. Opening <code>foo.just</code> with an empty
+            buffer makes <code>bar</code> unresolvable, so a hover on
+            <code>bar</code> returns nothing. Closing
+            <code>foo.just</code> without saving restores the version on disk,
+            and the hover works again:
+          </p>
+          <div class="sourceCode" id="cb23">
+            <pre
+              class="sourceCode rust"
+            ><code class="sourceCode rust"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="pp">Test::</span>new()</span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>file(<span class="st">&quot;foo.just&quot;</span><span class="op">,</span> <span class="st">&quot;import &#39;bar.just&#39;&quot;</span>)</span>
+<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>file(<span class="st">&quot;bar.just&quot;</span><span class="op">,</span> <span class="st">&quot;bar:&quot;</span>)</span>
+<span id="cb23-4"><a href="#cb23-4" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>initialize()</span>
+<span id="cb23-5"><a href="#cb23-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>open(<span class="st">&quot;justfile&quot;</span><span class="op">,</span> <span class="st">&quot;import &#39;foo.just&#39;</span><span class="sc">\n\n</span><span class="st">foo: bar&quot;</span>)</span>
+<span id="cb23-6"><a href="#cb23-6" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>open(<span class="st">&quot;foo.just&quot;</span><span class="op">,</span> <span class="st">&quot;&quot;</span>)</span>
+<span id="cb23-7"><a href="#cb23-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>hover(<span class="st">&quot;justfile&quot;</span><span class="op">,</span> <span class="pp">lsp::Position::</span>new(<span class="dv">2</span><span class="op">,</span> <span class="dv">5</span>)<span class="op">,</span> <span class="cn">None</span>)</span>
+<span id="cb23-8"><a href="#cb23-8" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>close(<span class="st">&quot;foo.just&quot;</span>)</span>
+<span id="cb23-9"><a href="#cb23-9" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>hover(</span>
+<span id="cb23-10"><a href="#cb23-10" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;justfile&quot;</span><span class="op">,</span></span>
+<span id="cb23-11"><a href="#cb23-11" aria-hidden="true" tabindex="-1"></a>    <span class="pp">lsp::Position::</span>new(<span class="dv">2</span><span class="op">,</span> <span class="dv">5</span>)<span class="op">,</span></span>
+<span id="cb23-12"><a href="#cb23-12" aria-hidden="true" tabindex="-1"></a>    <span class="cn">Some</span>(<span class="pp">lsp::</span>Hover <span class="op">{</span></span>
+<span id="cb23-13"><a href="#cb23-13" aria-hidden="true" tabindex="-1"></a>      contents<span class="op">:</span> <span class="pp">lsp::HoverContents::</span>Markup(<span class="pp">lsp::</span>MarkupContent <span class="op">{</span></span>
+<span id="cb23-14"><a href="#cb23-14" aria-hidden="true" tabindex="-1"></a>        kind<span class="op">:</span> <span class="pp">lsp::MarkupKind::</span>PlainText<span class="op">,</span></span>
+<span id="cb23-15"><a href="#cb23-15" aria-hidden="true" tabindex="-1"></a>        value<span class="op">:</span> <span class="st">&quot;bar:&quot;</span><span class="op">.</span>into()<span class="op">,</span></span>
+<span id="cb23-16"><a href="#cb23-16" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span>)<span class="op">,</span></span>
+<span id="cb23-17"><a href="#cb23-17" aria-hidden="true" tabindex="-1"></a>      range<span class="op">:</span> <span class="cn">Some</span>(<span class="pp">lsp::Range::</span>at(<span class="dv">2</span><span class="op">,</span> <span class="dv">5</span><span class="op">,</span> <span class="dv">2</span><span class="op">,</span> <span class="dv">8</span>))<span class="op">,</span></span>
+<span id="cb23-18"><a href="#cb23-18" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span>)<span class="op">,</span></span>
+<span id="cb23-19"><a href="#cb23-19" aria-hidden="true" tabindex="-1"></a>  )</span>
+<span id="cb23-20"><a href="#cb23-20" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span>run()</span>
+<span id="cb23-21"><a href="#cb23-21" aria-hidden="true" tabindex="-1"></a>  <span class="op">.</span><span class="kw">await</span></span></code></pre>
+          </div>
+          <p>
+            Integration tests run the compiled binary against temporary
+            directories, and the examples in doc comments on public functions
+            run as tests too.
+          </p>
+          <p>
+            There are also two <code>cargo fuzz</code> targets. One feeds
+            arbitrary bytes to the parser and the other feeds arbitrary strings
+            to the analyzer. Inputs that crashed or hung are kept in
+            <code>fuzz/regressions</code>. A separate unit test nests an
+            expression a thousand parentheses deep, to check that nothing
+            overflows the stack.
+          </p>
+          <h3 id="whats-next">What’s next</h3>
+          <p>
+            The single lock and the whole-project rebuilds have held up for
+            justfiles of ordinary size. They do worse in large multi-file
+            projects. In one from the GitHub sample, 17,600 lines in 48 files,
+            an edit to a 74-line module takes 171 ms.
+          </p>
+          <p>
+            I plan on caching each file’s analysis, so that an edit only redoes
+            the file it touched and the files that depend on it. I’d also like
+            to cancel requests that a newer edit has made stale.
+          </p>
+          <p>To try it:</p>
+          <div class="sourceCode" id="cb24">
+            <pre
+              class="sourceCode sh"
+            ><code class="sourceCode bash"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="ex">cargo</span> install just-lsp</span></code></pre>
+          </div>
+          <p>
+            The
+            <a href="https://www.just-lsp.systems/documentation" target="_blank"
+              >documentation</a
+            >
+            covers setup for Neovim, VS Code, and Zed.
+          </p>
+        </div>
+        <div class="intro">
+          Hi.
+          <div class="hot-links">
+            <a href="https://liam.rs/index.xml" class="feed-button"
+              >Subscribe</a
+            >
+          </div>
+          <p>I'm Liam.</p>
+          <p>
+            I'm currently a Member of Technical Staff at
+            <a href="https://cohere.com/" target="_blank">Cohere</a> on the
+            Agents &amp; Automations team, building the platform for AI-powered
+            workflows in
+            <a href="https://cohere.com/north" target="_blank">North</a>.
+            <br /><br />
+            I studied computer science and economics at
+            <a href="https://www.mcgill.ca/" target="_blank"
+              >McGill University</a
+            >.<br /><br />
+            I like developer tooling, distributed systems, performance
+            engineering and compiler design.
+          </p>
+          <p>
+            You can reach out to me via email at
+            <a href="mailto: liam@scalzulli.com">liam@scalzulli.com</a>.
+          </p>
+        </div>
+        <a href="/" class="post-end-link">Home</a>
+        <span>/</span>
+        <a href="/posts" class="post-end-link">Posts</a>
+        <span>/</span>
+        <a class="post-end-link">Inside the `just` language server</a>
+        <a
+          class="stats post-end-link"
+          href="https://raw.githubusercontent.com/terror/liam.rs/master/posts/inside-the-just-language-server.md"
+          >View Raw</a
+        >
+      </div>
+    </div>
+    <script src="/js/wikipedia-preview.production.js"></script>
+    <script type="text/javascript">
+      wikipediaPreview.init({
+        root: document.querySelector('.post-text'),
+        detectLinks: true,
+      });
+    </script>
+    <script
+      id="MathJax-script"
+      async
+      src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
+    ></script>
+  </body>
+</html>
