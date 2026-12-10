@@ -39,9 +39,7 @@ use {
   },
   style::{BOLD, CYAN, DIM, GREEN, RED, Style, YELLOW},
   subcommand::Subcommand,
-  time::{
-    Date, Month, format_description::FormatItem, macros::format_description,
-  },
+  time::{Date, format_description::FormatItem, macros::format_description},
   tokio::{net::TcpListener, runtime::Runtime},
   tower_livereload::{LiveReloadLayer, Reloader},
   typed_builder::TypedBuilder,
