@@ -35,7 +35,7 @@ use {
     string::String,
     sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
   },
   style::{BOLD, CYAN, DIM, GREEN, RED, Style, YELLOW},
   subcommand::Subcommand,
