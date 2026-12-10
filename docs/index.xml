@@ -7,6 +7,954 @@
     <language>en-us</language>
     <copyright>Creative Commons BY-NC-SA 4.0</copyright>
     <item>
+<title>Inside the `just` language server</title>
+<description>&lt;style&gt;
+  .jl-figure { margin: 2rem 0; overflow-x: auto; }
+  .jl-figure figcaption { margin-top: 0.6rem; font-size: 0.8rem; color: var(--light-black); text-align: center; }
+  .jl-diagram { display: block; width: 100%; min-width: 520px; max-width: 650px; height: auto; margin: 0 auto; }
+  .jl-diagram text { fill: var(--black); font-family: 'Inter', sans-serif; font-size: 14px; }
+  .jl-diagram .jl-name { font-weight: 600; }
+  .jl-diagram .jl-mono { font-family: 'Fira Code', monospace; font-size: 12.5px; }
+  .jl-diagram .jl-glyph { font-family: 'Fira Code', monospace; font-size: 20px; }
+  .jl-diagram .jl-note { fill: var(--light-black); font-size: 12.5px; font-weight: 400; }
+  .jl-diagram .jl-box { fill: var(--dark-white); stroke: var(--cyan); stroke-width: 1.5; }
+  .jl-diagram .jl-frame { fill: none; stroke: var(--cyan); stroke-width: 1.5; }
+  .jl-diagram .jl-accent { stroke: #55b5db; stroke-width: 2; }
+  .jl-diagram .jl-lit { fill: #55b5db; fill-opacity: 0.25; stroke: #55b5db; stroke-width: 1.5; }
+  .jl-diagram .jl-hot { fill: #cd3f45; }
+  .jl-diagram .jl-line { stroke: var(--light-black); stroke-width: 1.5; fill: none; }
+  .jl-diagram .jl-rule { stroke: var(--cyan); stroke-width: 1; fill: none; }
+  .jl-diagram .jl-dashed { stroke-dasharray: 5 4; }
+  .jl-diagram .jl-head { fill: var(--light-black); }
+&lt;/style&gt;
+&lt;p&gt;&lt;a href="https://github.com/terror/just-lsp"
+target="_blank"&gt;&lt;code&gt;just-lsp&lt;/code&gt;&lt;/a&gt; is a &lt;a
+href="https://microsoft.github.io/language-server-protocol/"
+target="_blank"&gt;language server&lt;/a&gt; for &lt;a
+href="https://github.com/casey/just"
+target="_blank"&gt;&lt;code&gt;just&lt;/code&gt;&lt;/a&gt;, the command runner I’ve used in
+nearly every project for years. It gives any editor with an LSP client
+completions, hover docs, go to definition, find references, rename,
+formatting, semantic highlighting, and diagnostics from 61 rules.&lt;/p&gt;
+&lt;p&gt;&lt;img alt="just-lsp in Neovim" src="https://raw.githubusercontent.com/terror/just-lsp/master/screenshot.png" /&gt;&lt;/p&gt;
+&lt;p&gt;The &lt;code&gt;just&lt;/code&gt; language has variables, functions, imports,
+modules, and over a hundred builtins. Editor support for it was mostly
+syntax highlighting, so you found out about a misspelled dependency when
+the recipe failed to run.&lt;/p&gt;
+&lt;p&gt;I started the project in February 2022, got as far as document
+syncing and a test harness, and then didn’t touch it for three years. In
+March 2025 I threw most of that away and started over with a tree-sitter
+parser. Today it’s about 40,000 lines of Rust, more than half of them in
+about a thousand tests.&lt;/p&gt;
+&lt;p&gt;The server has one lock around its workspace and no incremental
+analysis. Each edit rebuilds every project that contains the edited
+file. Across a sample of about 3,500 justfiles from GitHub, the median
+edit takes 0.75 ms.&lt;/p&gt;
+&lt;p&gt;This post goes through the server’s parts in the order an edit
+reaches them. If you’d rather try it first, the &lt;a
+href="https://www.just-lsp.systems/playground"
+target="_blank"&gt;playground&lt;/a&gt; runs the same analysis in the
+browser.&lt;/p&gt;
+&lt;h3 id="contents"&gt;Contents&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="#the-protocol"&gt;The protocol&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#the-server"&gt;The server&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#parsing"&gt;Parsing&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#three-ways-to-count"&gt;Three ways to count&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#from-syntax-to-semantics"&gt;From syntax to
+semantics&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#projects"&gt;Projects&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#which-definition-wins"&gt;Which definition wins?&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#names"&gt;Names&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#rules"&gt;Rules&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#cycles"&gt;Cycles&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#one-file-many-projects"&gt;One file, many projects&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#everything-else"&gt;Everything else&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#outside-the-editor"&gt;Outside the editor&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#testing"&gt;Testing&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="#whats-next"&gt;What’s next&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="the-protocol"&gt;The protocol&lt;/h3&gt;
+&lt;p&gt;Say you type &lt;code&gt;test: buld&lt;/code&gt; in a justfile, misspelling
+&lt;code&gt;build&lt;/code&gt;. A moment later &lt;code&gt;buld&lt;/code&gt; gets a red
+underline and the message “Recipe &lt;code&gt;buld&lt;/code&gt; not found. Did you
+mean &lt;code&gt;build&lt;/code&gt;?”&lt;/p&gt;
+&lt;p&gt;Both the keystroke and the underline travel as messages in the
+Language Server Protocol. The editor starts the server as a child
+process, and the two exchange JSON-RPC messages over stdin and
+stdout.&lt;/p&gt;
+&lt;p&gt;Messages come in two kinds. Notifications such as
+&lt;code&gt;textDocument/didOpen&lt;/code&gt;, &lt;code&gt;didChange&lt;/code&gt;, and
+&lt;code&gt;didClose&lt;/code&gt; tell the server what the user is doing and get no
+reply. Requests such as &lt;code&gt;textDocument/hover&lt;/code&gt; and
+&lt;code&gt;textDocument/definition&lt;/code&gt; ask a question, and the editor
+waits for the answer.&lt;/p&gt;
+&lt;p&gt;The server can also send messages on its own. The main one is
+&lt;code&gt;textDocument/publishDiagnostics&lt;/code&gt;, the source of the squiggly
+underlines.&lt;/p&gt;
+&lt;p&gt;When the connection opens, the server lists the features it supports
+and the editor turns them on. Every editor speaks the same protocol, so
+one server works in all of them.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;just-lsp&lt;/code&gt; is built on &lt;a
+href="https://github.com/ebkalderon/tower-lsp"
+target="_blank"&gt;&lt;code&gt;tower-lsp&lt;/code&gt;&lt;/a&gt;, which handles message
+framing and dispatch and leaves you a trait to implement, with one async
+method per message type.&lt;/p&gt;
+&lt;p&gt;The &lt;code&gt;buld&lt;/code&gt; edit arrives as a &lt;code&gt;didChange&lt;/code&gt;,
+passes through five stages inside the server, and leaves as a
+&lt;code&gt;publishDiagnostics&lt;/code&gt;. Most of this post takes those stages in
+order, some of them over more than one section:&lt;/p&gt;
+&lt;figure class="jl-figure"&gt;
+&lt;svg class="jl-diagram" viewBox="0 0 650 400" role="img" aria-label="One edit moving from the editor through the server and back" xmlns="http://www.w3.org/2000/svg"&gt;
+  &lt;defs&gt;&lt;marker id="jl-m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"&gt;&lt;path d="M0,0 L10,5 L0,10 z" class="jl-head"/&gt;&lt;/marker&gt;&lt;/defs&gt;
+  &lt;rect x="10" y="44" width="100" height="316" rx="8" class="jl-box"/&gt;&lt;text x="60" y="207" text-anchor="middle" class="jl-name"&gt;Editor&lt;/text&gt;
+  &lt;rect x="255" y="10" width="385" height="380" rx="10" class="jl-frame"/&gt;&lt;text x="270" y="31" text-anchor="start" class="jl-note"&gt;just-lsp&lt;/text&gt;
+  &lt;rect x="270" y="44" width="150" height="44" rx="8" class="jl-box"/&gt;&lt;text x="345" y="71" text-anchor="middle" class="jl-name"&gt;Server&lt;/text&gt;
+  &lt;text x="434" y="71" text-anchor="start" class="jl-note"&gt;takes the write lock&lt;/text&gt;
+  &lt;line x1="345" y1="88" x2="345" y2="110" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;rect x="270" y="112" width="150" height="44" rx="8" class="jl-box"/&gt;&lt;text x="345" y="139" text-anchor="middle" class="jl-name"&gt;Document&lt;/text&gt;
+  &lt;text x="434" y="139" text-anchor="start" class="jl-note"&gt;edits rope, reparses tree&lt;/text&gt;
+  &lt;line x1="345" y1="156" x2="345" y2="178" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;rect x="270" y="180" width="150" height="44" rx="8" class="jl-box"/&gt;&lt;text x="345" y="207" text-anchor="middle" class="jl-name"&gt;Project&lt;/text&gt;
+  &lt;text x="434" y="207" text-anchor="start" class="jl-note"&gt;rebuilds from the root&lt;/text&gt;
+  &lt;line x1="345" y1="224" x2="345" y2="246" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;rect x="270" y="248" width="150" height="44" rx="8" class="jl-box"/&gt;&lt;text x="345" y="275" text-anchor="middle" class="jl-name"&gt;ModuleView&lt;/text&gt;
+  &lt;text x="434" y="275" text-anchor="start" class="jl-note"&gt;resolves names in scope&lt;/text&gt;
+  &lt;line x1="345" y1="292" x2="345" y2="314" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;rect x="270" y="316" width="150" height="44" rx="8" class="jl-box jl-accent"/&gt;&lt;text x="345" y="343" text-anchor="middle" class="jl-name"&gt;Analyzer&lt;/text&gt;
+  &lt;text x="434" y="343" text-anchor="start" class="jl-note"&gt;runs 61 rules&lt;/text&gt;
+  &lt;line x1="110" y1="66" x2="268" y2="66" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;text x="183" y="58" text-anchor="middle" class="jl-mono"&gt;didChange&lt;/text&gt;
+  &lt;text x="183" y="84" text-anchor="middle" class="jl-note"&gt;test: buld&lt;/text&gt;
+  &lt;text x="183" y="200" text-anchor="middle" class="jl-note"&gt;JSON-RPC&lt;/text&gt;
+  &lt;text x="183" y="216" text-anchor="middle" class="jl-note"&gt;over stdio&lt;/text&gt;
+  &lt;line x1="270" y1="338" x2="112" y2="338" class="jl-line" marker-end="url(#jl-m1)"/&gt;
+  &lt;text x="183" y="330" text-anchor="middle" class="jl-mono"&gt;publishDiagnostics&lt;/text&gt;
+  &lt;text x="183" y="356" text-anchor="middle" class="jl-note"&gt;Recipe buld not found&lt;/text&gt;
+&lt;/svg&gt;
+&lt;figcaption&gt;One edit, end to end. Every &lt;code&gt;didChange&lt;/code&gt; runs the whole pipeline. The edited file gets a &lt;code&gt;publishDiagnostics&lt;/code&gt;, and so does any other file whose diagnostics changed.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;h3 id="the-server"&gt;The server&lt;/h3&gt;
+&lt;p&gt;The &lt;code&gt;didChange&lt;/code&gt; lands in &lt;code&gt;Server&lt;/code&gt;, which keeps
+very little state:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb1"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb1-1"&gt;&lt;a href="#cb1-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;pub&lt;/span&gt;(&lt;span class="kw"&gt;crate&lt;/span&gt;) &lt;span class="kw"&gt;struct&lt;/span&gt; Server &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-2"&gt;&lt;a href="#cb1-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  client&lt;span class="op"&gt;:&lt;/span&gt; Client&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-3"&gt;&lt;a href="#cb1-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  diagnostics&lt;span class="op"&gt;:&lt;/span&gt; Mutex&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;BTreeMap&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="pp"&gt;lsp::&lt;/span&gt;Url&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="pp"&gt;lsp::&lt;/span&gt;PublishDiagnosticsParams&lt;span class="op"&gt;&amp;gt;&amp;gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-4"&gt;&lt;a href="#cb1-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  executor&lt;span class="op"&gt;:&lt;/span&gt; Executor&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-5"&gt;&lt;a href="#cb1-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  initialized&lt;span class="op"&gt;:&lt;/span&gt; AtomicBool&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-6"&gt;&lt;a href="#cb1-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  watch_files&lt;span class="op"&gt;:&lt;/span&gt; AtomicBool&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-7"&gt;&lt;a href="#cb1-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  workspace&lt;span class="op"&gt;:&lt;/span&gt; RwLock&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;Workspace&lt;span class="op"&gt;&amp;gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb1-8"&gt;&lt;a href="#cb1-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Almost all of that state is in the &lt;code&gt;Workspace&lt;/code&gt;, which
+holds the documents and the projects built from them and sits behind a
+single &lt;code&gt;RwLock&lt;/code&gt;. Requests like hover and definition take the
+read lock.&lt;/p&gt;
+&lt;p&gt;Notifications that change state go through a helper that takes the
+write lock, runs a closure, and republishes diagnostics unless the
+closure reports that nothing changed:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb2"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb2-1"&gt;&lt;a href="#cb2-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;async&lt;/span&gt; &lt;span class="kw"&gt;fn&lt;/span&gt; update(&lt;/span&gt;
+&lt;span id="cb2-2"&gt;&lt;a href="#cb2-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-3"&gt;&lt;a href="#cb2-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  f&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="kw"&gt;impl&lt;/span&gt; &lt;span class="bu"&gt;FnOnce&lt;/span&gt;(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;mut&lt;/span&gt; Workspace) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="dt"&gt;Result&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="dt"&gt;bool&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="pp"&gt;just_lsp::&lt;/span&gt;&lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-4"&gt;&lt;a href="#cb2-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-5"&gt;&lt;a href="#cb2-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; result &lt;span class="op"&gt;=&lt;/span&gt; f(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;mut&lt;/span&gt; &lt;span class="op"&gt;*&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;workspace&lt;span class="op"&gt;.&lt;/span&gt;write()&lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="kw"&gt;await&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-6"&gt;&lt;a href="#cb2-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb2-7"&gt;&lt;a href="#cb2-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="pp"&gt;matches!&lt;/span&gt;(result&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="cn"&gt;Ok&lt;/span&gt;(&lt;span class="cn"&gt;false&lt;/span&gt;)) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-8"&gt;&lt;a href="#cb2-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;return&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-9"&gt;&lt;a href="#cb2-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-10"&gt;&lt;a href="#cb2-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb2-11"&gt;&lt;a href="#cb2-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;publish_diagnostics()&lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="kw"&gt;await&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-12"&gt;&lt;a href="#cb2-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb2-13"&gt;&lt;a href="#cb2-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="cn"&gt;Err&lt;/span&gt;(error) &lt;span class="op"&gt;=&lt;/span&gt; result &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-14"&gt;&lt;a href="#cb2-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="co"&gt;// log the error to the client&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-15"&gt;&lt;a href="#cb2-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb2-16"&gt;&lt;a href="#cb2-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;With that, &lt;code&gt;did_change&lt;/code&gt; comes down to one call:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb3"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb3-1"&gt;&lt;a href="#cb3-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;update(&lt;span class="op"&gt;|&lt;/span&gt;workspace&lt;span class="op"&gt;|&lt;/span&gt; workspace&lt;span class="op"&gt;.&lt;/span&gt;change(params))&lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="kw"&gt;await&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;One lock around everything is crude, but justfiles are small and the
+lock is rarely held for long, so I haven’t needed anything finer.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;publish_diagnostics&lt;/code&gt; recomputes diagnostics for every
+file in the workspace and compares them with the last set it sent, which
+is what the &lt;code&gt;diagnostics&lt;/code&gt; field holds. Unchanged files are
+skipped. A file that no longer has any diagnostics gets an empty list,
+which is how a diagnostic disappears once you delete the import that
+caused it.&lt;/p&gt;
+&lt;p&gt;Messages for open files also carry the document’s version number, so
+the editor can discard diagnostics for text the user has since
+changed.&lt;/p&gt;
+&lt;h3 id="parsing"&gt;Parsing&lt;/h3&gt;
+&lt;p&gt;The edit goes first to a &lt;code&gt;Document&lt;/code&gt;, which holds one
+file’s text and its syntax tree.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;just&lt;/code&gt; has its own parser, which stops at the first error.
+That makes sense for a tool that’s about to run commands. In an editor,
+the file is broken most of the time you’re typing, and the server still
+has to answer questions about the rest of it.&lt;/p&gt;
+&lt;p&gt;So &lt;code&gt;just-lsp&lt;/code&gt; parses with &lt;a
+href="https://tree-sitter.github.io/tree-sitter/"
+target="_blank"&gt;tree-sitter&lt;/a&gt;. On a syntax error, tree-sitter inserts
+an &lt;code&gt;ERROR&lt;/code&gt; node and keeps going, so the rest of the file
+still gets a usable tree. It also reparses incrementally: given the byte
+range that changed, it reuses the subtrees the edit didn’t touch.&lt;/p&gt;
+&lt;p&gt;The grammar started as the community &lt;a
+href="https://github.com/IndianBoy42/tree-sitter-just"
+target="_blank"&gt;&lt;code&gt;tree-sitter-just&lt;/code&gt;&lt;/a&gt; by Anshuman Medhi,
+Trevor Gross, and Amaan Qureshi. I vendored it in March 2025, and
+&lt;code&gt;build.rs&lt;/code&gt; compiles the generated C parser into the binary
+with &lt;code&gt;cc&lt;/code&gt;. Much of the work since has been making it accept
+exactly what &lt;code&gt;just&lt;/code&gt; accepts, and the 0.13.0 changelog has
+entries like these:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Match just for CRLF and unpaired carriage returns&lt;/li&gt;
+&lt;li&gt;Match just for item line endings and indentation&lt;/li&gt;
+&lt;li&gt;Match just for sigil-only recipe lines and brace runs&lt;/li&gt;
+&lt;li&gt;Parse NUL bytes in strings, comments, and shebangs&lt;/li&gt;
+&lt;li&gt;Reject chained comparisons and repeated &lt;code&gt;&amp;amp;&amp;amp;&lt;/code&gt; in
+the grammar&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Whenever the two disagree I change the grammar, even when
+&lt;code&gt;just&lt;/code&gt;’s behavior looks odd.&lt;/p&gt;
+&lt;h3 id="three-ways-to-count"&gt;Three ways to count&lt;/h3&gt;
+&lt;p&gt;An incremental reparse needs the edit as a byte range, and the editor
+doesn’t count in bytes.&lt;/p&gt;
+&lt;p&gt;The most important file in the project might be &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/rope_ext.rs"
+target="_blank"&gt;&lt;code&gt;rope_ext.rs&lt;/code&gt;&lt;/a&gt;, and all it does is convert
+between three ways of counting characters.&lt;/p&gt;
+&lt;p&gt;LSP positions are a line and a column, with the column counted in
+UTF-16 code units. That’s how JavaScript strings work, and LSP came out
+of VS Code. (Since 3.17, client and server can negotiate another
+encoding, but UTF-16 is the only one every client must support, and the
+only one &lt;code&gt;just-lsp&lt;/code&gt; speaks.)&lt;/p&gt;
+&lt;p&gt;The document text lives in a &lt;a
+href="https://github.com/cessen/ropey" target="_blank"&gt;Ropey&lt;/a&gt; rope, a
+tree-shaped string that makes edits in the middle of a buffer cheap.
+Ropey indexes by &lt;code&gt;char&lt;/code&gt;. Tree-sitter wants byte offsets, plus
+a &lt;code&gt;Point&lt;/code&gt; whose column is also in bytes.&lt;/p&gt;
+&lt;p&gt;On ASCII text the three agree. One emoji is enough to pull them
+apart:&lt;/p&gt;
+&lt;figure class="jl-figure"&gt;
+&lt;svg class="jl-diagram" viewBox="0 0 650 236" role="img" aria-label="The string 😀 foo measured in UTF-16 code units, chars, and bytes" xmlns="http://www.w3.org/2000/svg"&gt;
+  &lt;text x="234" y="30" text-anchor="middle" class="jl-glyph"&gt;😀&lt;/text&gt;
+  &lt;text x="364" y="30" text-anchor="middle" class="jl-glyph"&gt;␣&lt;/text&gt;
+  &lt;text x="416" y="30" text-anchor="middle" class="jl-glyph"&gt;f&lt;/text&gt;
+  &lt;text x="468" y="30" text-anchor="middle" class="jl-glyph"&gt;o&lt;/text&gt;
+  &lt;text x="520" y="30" text-anchor="middle" class="jl-glyph"&gt;o&lt;/text&gt;
+  &lt;text x="0" y="66" text-anchor="start" class="jl-name"&gt;UTF-16 units&lt;/text&gt;&lt;text x="0" y="83" text-anchor="start" class="jl-note"&gt;LSP&lt;/text&gt;&lt;rect x="130" y="50" width="104" height="38" class="jl-box"/&gt;&lt;text x="182" y="74" text-anchor="middle" class="jl-mono"&gt;0&lt;/text&gt;&lt;rect x="234" y="50" width="104" height="38" class="jl-box"/&gt;&lt;text x="286" y="74" text-anchor="middle" class="jl-mono"&gt;1&lt;/text&gt;&lt;rect x="338" y="50" width="52" height="38" class="jl-box"/&gt;&lt;text x="364" y="74" text-anchor="middle" class="jl-mono"&gt;2&lt;/text&gt;&lt;rect x="390" y="50" width="52" height="38" class="jl-lit"/&gt;&lt;text x="416" y="74" text-anchor="middle" class="jl-mono"&gt;3&lt;/text&gt;&lt;rect x="442" y="50" width="52" height="38" class="jl-lit"/&gt;&lt;text x="468" y="74" text-anchor="middle" class="jl-mono"&gt;4&lt;/text&gt;&lt;rect x="494" y="50" width="52" height="38" class="jl-lit"/&gt;&lt;text x="520" y="74" text-anchor="middle" class="jl-mono"&gt;5&lt;/text&gt;&lt;text x="562" y="74" text-anchor="start" class="jl-note"&gt;6 units&lt;/text&gt;
+  &lt;text x="0" y="128" text-anchor="start" class="jl-name"&gt;chars&lt;/text&gt;&lt;text x="0" y="145" text-anchor="start" class="jl-note"&gt;Ropey&lt;/text&gt;&lt;rect x="130" y="112" width="208" height="38" class="jl-box"/&gt;&lt;text x="234" y="136" text-anchor="middle" class="jl-mono"&gt;0&lt;/text&gt;&lt;rect x="338" y="112" width="52" height="38" class="jl-box"/&gt;&lt;text x="364" y="136" text-anchor="middle" class="jl-mono"&gt;1&lt;/text&gt;&lt;rect x="390" y="112" width="52" height="38" class="jl-lit"/&gt;&lt;text x="416" y="136" text-anchor="middle" class="jl-mono"&gt;2&lt;/text&gt;&lt;rect x="442" y="112" width="52" height="38" class="jl-lit"/&gt;&lt;text x="468" y="136" text-anchor="middle" class="jl-mono"&gt;3&lt;/text&gt;&lt;rect x="494" y="112" width="52" height="38" class="jl-lit"/&gt;&lt;text x="520" y="136" text-anchor="middle" class="jl-mono"&gt;4&lt;/text&gt;&lt;text x="562" y="136" text-anchor="start" class="jl-note"&gt;5 chars&lt;/text&gt;
+  &lt;text x="0" y="190" text-anchor="start" class="jl-name"&gt;bytes&lt;/text&gt;&lt;text x="0" y="207" text-anchor="start" class="jl-note"&gt;tree-sitter&lt;/text&gt;&lt;rect x="130" y="174" width="52" height="38" class="jl-box"/&gt;&lt;text x="156" y="198" text-anchor="middle" class="jl-mono"&gt;0&lt;/text&gt;&lt;rect x="182" y="174" width="52" height="38" class="jl-box"/&gt;&lt;text x="208" y="198" text-anchor="middle" class="jl-mono"&gt;1&lt;/text&gt;&lt;rect x="234" y="174" width="52" height="38" class="jl-box"/&gt;&lt;text x="260" y="198" text-anchor="middle" class="jl-mono"&gt;2&lt;/text&gt;&lt;rect x="286" y="174" width="52" height="38" class="jl-box"/&gt;&lt;text x="312" y="198" text-anchor="middle" class="jl-mono"&gt;3&lt;/text&gt;&lt;rect x="338" y="174" width="52" height="38" class="jl-box"/&gt;&lt;text x="364" y="198" text-anchor="middle" class="jl-mono"&gt;4&lt;/text&gt;&lt;rect x="390" y="174" width="52" height="38" class="jl-lit"/&gt;&lt;text x="416" y="198" text-anchor="middle" class="jl-mono"&gt;5&lt;/text&gt;&lt;rect x="442" y="174" width="52" height="38" class="jl-lit"/&gt;&lt;text x="468" y="198" text-anchor="middle" class="jl-mono"&gt;6&lt;/text&gt;&lt;rect x="494" y="174" width="52" height="38" class="jl-lit"/&gt;&lt;text x="520" y="198" text-anchor="middle" class="jl-mono"&gt;7&lt;/text&gt;&lt;text x="562" y="198" text-anchor="start" class="jl-note"&gt;8 bytes&lt;/text&gt;
+&lt;/svg&gt;
+&lt;figcaption&gt;The same text measured three ways. The highlighted cells are &lt;code&gt;foo&lt;/code&gt;, which starts at a different offset in each.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Mistakes here usually don’t crash, and on ASCII text they don’t show
+at all. A diagnostic underlines the wrong token, or a rename edits a
+range that’s off by one, and everything after the bad conversion stays
+shifted until the file is reopened.&lt;/p&gt;
+&lt;p&gt;An incoming change gives its range as UTF-16 positions.
+&lt;code&gt;build_edit&lt;/code&gt; converts them to &lt;code&gt;char&lt;/code&gt; offsets for
+editing the rope, and to byte offsets and points for tree-sitter’s
+&lt;code&gt;InputEdit&lt;/code&gt;:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb4"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb4-1"&gt;&lt;a href="#cb4-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;fn&lt;/span&gt; build_edit&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;a&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt;(&lt;/span&gt;
+&lt;span id="cb4-2"&gt;&lt;a href="#cb4-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-3"&gt;&lt;a href="#cb4-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  change&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;a&lt;/span&gt; &lt;span class="pp"&gt;lsp::&lt;/span&gt;TextDocumentContentChangeEvent&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-4"&gt;&lt;a href="#cb4-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; Edit&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;a&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-5"&gt;&lt;a href="#cb4-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; text &lt;span class="op"&gt;=&lt;/span&gt; change&lt;span class="op"&gt;.&lt;/span&gt;text&lt;span class="op"&gt;.&lt;/span&gt;as_str()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-6"&gt;&lt;a href="#cb4-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb4-7"&gt;&lt;a href="#cb4-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; text_end_bytes &lt;span class="op"&gt;=&lt;/span&gt; text&lt;span class="op"&gt;.&lt;/span&gt;len()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-8"&gt;&lt;a href="#cb4-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb4-9"&gt;&lt;a href="#cb4-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; range &lt;span class="op"&gt;=&lt;/span&gt; change&lt;span class="op"&gt;.&lt;/span&gt;range&lt;span class="op"&gt;.&lt;/span&gt;unwrap_or_else(&lt;span class="op"&gt;||&lt;/span&gt; &lt;span class="pp"&gt;lsp::&lt;/span&gt;Range &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-10"&gt;&lt;a href="#cb4-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    start&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;byte_to_lsp_position(&lt;span class="dv"&gt;0&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-11"&gt;&lt;a href="#cb4-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    end&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;byte_to_lsp_position(&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;len_bytes())&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-12"&gt;&lt;a href="#cb4-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-13"&gt;&lt;a href="#cb4-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb4-14"&gt;&lt;a href="#cb4-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; (start&lt;span class="op"&gt;,&lt;/span&gt; old_end) &lt;span class="op"&gt;=&lt;/span&gt; (&lt;/span&gt;
+&lt;span id="cb4-15"&gt;&lt;a href="#cb4-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;lsp_position_to_position(range&lt;span class="op"&gt;.&lt;/span&gt;start)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-16"&gt;&lt;a href="#cb4-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;lsp_position_to_position(range&lt;span class="op"&gt;.&lt;/span&gt;end)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-17"&gt;&lt;a href="#cb4-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  )&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-18"&gt;&lt;a href="#cb4-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb4-19"&gt;&lt;a href="#cb4-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; input_edit &lt;span class="op"&gt;=&lt;/span&gt; InputEdit &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-20"&gt;&lt;a href="#cb4-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    new_end_byte&lt;span class="op"&gt;:&lt;/span&gt; start&lt;span class="op"&gt;.&lt;/span&gt;byte &lt;span class="op"&gt;+&lt;/span&gt; text_end_bytes&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-21"&gt;&lt;a href="#cb4-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    new_end_position&lt;span class="op"&gt;:&lt;/span&gt; start&lt;span class="op"&gt;.&lt;/span&gt;point&lt;span class="op"&gt;.&lt;/span&gt;advance(text&lt;span class="op"&gt;.&lt;/span&gt;point_delta())&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-22"&gt;&lt;a href="#cb4-22" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    old_end_byte&lt;span class="op"&gt;:&lt;/span&gt; old_end&lt;span class="op"&gt;.&lt;/span&gt;byte&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-23"&gt;&lt;a href="#cb4-23" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    old_end_position&lt;span class="op"&gt;:&lt;/span&gt; old_end&lt;span class="op"&gt;.&lt;/span&gt;point&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-24"&gt;&lt;a href="#cb4-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    start_byte&lt;span class="op"&gt;:&lt;/span&gt; start&lt;span class="op"&gt;.&lt;/span&gt;byte&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-25"&gt;&lt;a href="#cb4-25" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    start_position&lt;span class="op"&gt;:&lt;/span&gt; start&lt;span class="op"&gt;.&lt;/span&gt;point&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-26"&gt;&lt;a href="#cb4-26" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;};&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-27"&gt;&lt;a href="#cb4-27" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb4-28"&gt;&lt;a href="#cb4-28" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  Edit &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-29"&gt;&lt;a href="#cb4-29" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    end_char&lt;span class="op"&gt;:&lt;/span&gt; old_end&lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="dt"&gt;char&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-30"&gt;&lt;a href="#cb4-30" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    input_edit&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-31"&gt;&lt;a href="#cb4-31" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    start_char&lt;span class="op"&gt;:&lt;/span&gt; start&lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="dt"&gt;char&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-32"&gt;&lt;a href="#cb4-32" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    text&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-33"&gt;&lt;a href="#cb4-33" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-34"&gt;&lt;a href="#cb4-34" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Applying the changes is a short loop in &lt;code&gt;Document&lt;/code&gt;,
+followed by an incremental reparse:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb5"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb5-1"&gt;&lt;a href="#cb5-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="cf"&gt;for&lt;/span&gt; change &lt;span class="kw"&gt;in&lt;/span&gt; content_changes &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb5-2"&gt;&lt;a href="#cb5-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; edit &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;content&lt;span class="op"&gt;.&lt;/span&gt;build_edit(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;change)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb5-3"&gt;&lt;a href="#cb5-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb5-4"&gt;&lt;a href="#cb5-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;content&lt;span class="op"&gt;.&lt;/span&gt;apply_edit(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;edit)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb5-5"&gt;&lt;a href="#cb5-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb5-6"&gt;&lt;a href="#cb5-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;tree&lt;span class="op"&gt;.&lt;/span&gt;edit(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;edit&lt;span class="op"&gt;.&lt;/span&gt;input_edit)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb5-7"&gt;&lt;a href="#cb5-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb5-8"&gt;&lt;a href="#cb5-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb5-9"&gt;&lt;a href="#cb5-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;parse()&lt;span class="op"&gt;?;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Most conversions go through the &lt;code&gt;RopeExt&lt;/code&gt; trait in that
+one file, which is also where most of the edge cases are tested. A
+position inside a surrogate pair maps to the &lt;code&gt;char&lt;/code&gt; that
+contains it.&lt;/p&gt;
+&lt;p&gt;A column past the end of a line is clamped to just before the line
+break, which also lets a client send &lt;code&gt;u32::MAX&lt;/code&gt; to mean “end
+of line”. Bare carriage returns and Unicode line separators have their
+own tests.&lt;/p&gt;
+&lt;h3 id="from-syntax-to-semantics"&gt;From syntax to semantics&lt;/h3&gt;
+&lt;p&gt;Tree-sitter produces a concrete syntax tree. For this recipe:&lt;/p&gt;
+&lt;pre class="just"&gt;&lt;code&gt;build target=&amp;#39;debug&amp;#39;: test
+  cargo build --profile {{target}}&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;the tree looks like this:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;(source_file
+  (recipe
+    (recipe_header
+      name: (identifier)
+      (parameters
+        (parameter
+          name: (identifier)
+          default: (value (string))))
+      (dependencies
+        (dependency name: (identifier))))
+    (recipe_body
+      (recipe_line
+        (text)
+        (interpolation
+          (expression (value (identifier))))))))&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;That’s fine for highlighting and folding, but answering something
+like “which recipes does this file define, and what do they depend on?”
+means walking a lot of nodes. &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/document.rs"
+target="_blank"&gt;&lt;code&gt;Document&lt;/code&gt;&lt;/a&gt; wraps the walking in methods
+like &lt;code&gt;recipes()&lt;/code&gt;, &lt;code&gt;variables()&lt;/code&gt;,
+&lt;code&gt;functions()&lt;/code&gt;, &lt;code&gt;imports()&lt;/code&gt;,
+&lt;code&gt;modules()&lt;/code&gt;, &lt;code&gt;settings()&lt;/code&gt;, and
+&lt;code&gt;attributes()&lt;/code&gt;. They return typed values, and each value
+remembers its source range.&lt;/p&gt;
+&lt;p&gt;Code that does need the raw tree uses a small CSS-like selector
+language through &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/node_ext.rs"
+target="_blank"&gt;&lt;code&gt;NodeExt&lt;/code&gt;&lt;/a&gt;, where a leading &lt;code&gt;^&lt;/code&gt;
+matches direct children only. This doc test selects a recipe’s name and
+checks what it resolves to:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb8"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb8-1"&gt;&lt;a href="#cb8-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; document &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;Document::&lt;/span&gt;from(&lt;span class="st"&gt;&amp;quot;foo:&lt;/span&gt;&lt;span class="sc"&gt;\n&lt;/span&gt;&lt;span class="st"&gt;&amp;quot;&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-2"&gt;&lt;a href="#cb8-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb8-3"&gt;&lt;a href="#cb8-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; resolver &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;Resolver::&lt;/span&gt;new(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;document)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-4"&gt;&lt;a href="#cb8-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb8-5"&gt;&lt;a href="#cb8-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; root &lt;span class="op"&gt;=&lt;/span&gt; document&lt;span class="op"&gt;.&lt;/span&gt;tree&lt;span class="op"&gt;.&lt;/span&gt;root_node()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-6"&gt;&lt;a href="#cb8-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb8-7"&gt;&lt;a href="#cb8-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; identifier &lt;span class="op"&gt;=&lt;/span&gt; root&lt;span class="op"&gt;.&lt;/span&gt;find(&lt;span class="st"&gt;&amp;quot;recipe_header &amp;gt; identifier&amp;quot;&lt;/span&gt;)&lt;span class="op"&gt;.&lt;/span&gt;unwrap()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-8"&gt;&lt;a href="#cb8-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb8-9"&gt;&lt;a href="#cb8-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="pp"&gt;assert!&lt;/span&gt;(&lt;span class="pp"&gt;matches!&lt;/span&gt;(&lt;/span&gt;
+&lt;span id="cb8-10"&gt;&lt;a href="#cb8-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  resolver&lt;span class="op"&gt;.&lt;/span&gt;resolve_symbol(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;identifier)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-11"&gt;&lt;a href="#cb8-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cn"&gt;Some&lt;/span&gt;(&lt;span class="pp"&gt;Symbol::&lt;/span&gt;Recipe(recipe)) &lt;span class="cf"&gt;if&lt;/span&gt; recipe&lt;span class="op"&gt;.&lt;/span&gt;name&lt;span class="op"&gt;.&lt;/span&gt;value &lt;span class="op"&gt;==&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;foo&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb8-12"&gt;&lt;a href="#cb8-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;))&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;The syntax tree is updated incrementally, and almost nothing after it
+is. Each change rebuilds every project that contains the edited file,
+and with it the table of which definition wins, what each name refers
+to, and every diagnostic.&lt;/p&gt;
+&lt;p&gt;Rebuilding a whole project is hard to get wrong, and so far it has
+been cheap enough. In the GitHub sample the median justfile is 42 lines,
+and on my M2 Pro 98% of the files go from an edit to fresh diagnostics
+in 17 ms or less. (The clock runs from a &lt;code&gt;didChange&lt;/code&gt; that
+adds or removes one recipe to the &lt;code&gt;publishDiagnostics&lt;/code&gt; that
+answers it.)&lt;/p&gt;
+&lt;p&gt;The cost grows roughly linearly with the number of lines the server
+re-analyzes, typically 9 to 27 ms per 1,000. In a large multi-file
+project that is the whole project, and an edit to a small file can take
+over 100 ms. More on that at the end.&lt;/p&gt;
+&lt;h3 id="projects"&gt;Projects&lt;/h3&gt;
+&lt;p&gt;A justfile can &lt;code&gt;import&lt;/code&gt; other files, which merges their
+recipes and variables into the importer. It can also declare modules
+with &lt;code&gt;mod&lt;/code&gt;. A module gets a scope of its own, and its recipes
+are run as &lt;code&gt;just docs build&lt;/code&gt;. Any of these files may be open
+in the editor with unsaved changes, or exist only on disk.&lt;/p&gt;
+&lt;p&gt;&lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/document_store.rs"
+target="_blank"&gt;&lt;code&gt;DocumentStore&lt;/code&gt;&lt;/a&gt; holds every document the
+server knows about and tracks which are open. An open buffer takes
+precedence over the file on disk. When the buffer is closed, the store
+reads the file from disk again and any unsaved changes are gone, the
+same as in the editor.&lt;/p&gt;
+&lt;p&gt;If the client supports it, the server also registers file watchers
+for &lt;code&gt;*.just&lt;/code&gt;, justfiles, and &lt;code&gt;just-lsp.toml&lt;/code&gt;, to
+notice changes made outside the editor, such as a
+&lt;code&gt;git checkout&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;A project is a root justfile plus every file it reaches through
+imports and modules. &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/project_loader.rs"
+target="_blank"&gt;&lt;code&gt;ProjectLoader&lt;/code&gt;&lt;/a&gt; builds one by starting at
+the root and walking depth-first:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb9"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb9-1"&gt;&lt;a href="#cb9-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;fn&lt;/span&gt; visit(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;mut&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; uri&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="pp"&gt;lsp::&lt;/span&gt;Url) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-2"&gt;&lt;a href="#cb9-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; dependencies &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;documents&lt;span class="op"&gt;.&lt;/span&gt;dependencies(uri)&lt;span class="op"&gt;.&lt;/span&gt;unwrap_or_default()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-3"&gt;&lt;a href="#cb9-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-4"&gt;&lt;a href="#cb9-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;dependencies&lt;span class="op"&gt;.&lt;/span&gt;insert(uri&lt;span class="op"&gt;.&lt;/span&gt;clone()&lt;span class="op"&gt;,&lt;/span&gt; dependencies&lt;span class="op"&gt;.&lt;/span&gt;clone())&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-5"&gt;&lt;a href="#cb9-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-6"&gt;&lt;a href="#cb9-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;ancestors&lt;span class="op"&gt;.&lt;/span&gt;push(uri&lt;span class="op"&gt;.&lt;/span&gt;clone())&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-7"&gt;&lt;a href="#cb9-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-8"&gt;&lt;a href="#cb9-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cf"&gt;for&lt;/span&gt; dependency &lt;span class="kw"&gt;in&lt;/span&gt; dependencies &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-9"&gt;&lt;a href="#cb9-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="pp"&gt;ProjectDependencyTarget::&lt;/span&gt;&lt;span class="dt"&gt;Path&lt;/span&gt;(target) &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;dependency&lt;span class="op"&gt;.&lt;/span&gt;target &lt;span class="cf"&gt;else&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-10"&gt;&lt;a href="#cb9-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;continue&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-11"&gt;&lt;a href="#cb9-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;};&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-12"&gt;&lt;a href="#cb9-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-13"&gt;&lt;a href="#cb9-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;ancestors&lt;span class="op"&gt;.&lt;/span&gt;contains(target) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-14"&gt;&lt;a href="#cb9-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="kw"&gt;self&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-15"&gt;&lt;a href="#cb9-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;circular_dependencies&lt;/span&gt;
+&lt;span id="cb9-16"&gt;&lt;a href="#cb9-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;entry(uri&lt;span class="op"&gt;.&lt;/span&gt;clone())&lt;/span&gt;
+&lt;span id="cb9-17"&gt;&lt;a href="#cb9-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;or_default()&lt;/span&gt;
+&lt;span id="cb9-18"&gt;&lt;a href="#cb9-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;push(dependency)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-19"&gt;&lt;a href="#cb9-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-20"&gt;&lt;a href="#cb9-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;continue&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-21"&gt;&lt;a href="#cb9-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-22"&gt;&lt;a href="#cb9-22" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-23"&gt;&lt;a href="#cb9-23" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;dependencies&lt;span class="op"&gt;.&lt;/span&gt;contains_key(target) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-24"&gt;&lt;a href="#cb9-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;continue&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-25"&gt;&lt;a href="#cb9-25" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-26"&gt;&lt;a href="#cb9-26" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-27"&gt;&lt;a href="#cb9-27" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;documents&lt;span class="op"&gt;.&lt;/span&gt;load(target)&lt;span class="op"&gt;.&lt;/span&gt;is_err() &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-28"&gt;&lt;a href="#cb9-28" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="op"&gt;!&lt;/span&gt;dependency&lt;span class="op"&gt;.&lt;/span&gt;optional &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-29"&gt;&lt;a href="#cb9-29" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="pp"&gt;warn!&lt;/span&gt;(&lt;span class="op"&gt;%&lt;/span&gt;target&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;failed to read dependency&amp;quot;&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-30"&gt;&lt;a href="#cb9-30" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-31"&gt;&lt;a href="#cb9-31" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-32"&gt;&lt;a href="#cb9-32" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;continue&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-33"&gt;&lt;a href="#cb9-33" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-34"&gt;&lt;a href="#cb9-34" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-35"&gt;&lt;a href="#cb9-35" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;visit(target)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-36"&gt;&lt;a href="#cb9-36" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-37"&gt;&lt;a href="#cb9-37" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb9-38"&gt;&lt;a href="#cb9-38" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;ancestors&lt;span class="op"&gt;.&lt;/span&gt;pop()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb9-39"&gt;&lt;a href="#cb9-39" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;&lt;code&gt;ancestors&lt;/code&gt; is the path from the root to the current file.
+An import or &lt;code&gt;mod&lt;/code&gt; that points back at a file on that path is
+circular. The loader records it and moves on, and the
+&lt;code&gt;circular-import&lt;/code&gt; rule reports it later.&lt;/p&gt;
+&lt;p&gt;A file already reached by another path is skipped, which is why
+&lt;code&gt;shared.just&lt;/code&gt; below is loaded once even though two files
+import it. A missing optional import (&lt;code&gt;import? 'local.just'&lt;/code&gt;)
+is skipped without a warning.&lt;/p&gt;
+&lt;figure class="jl-figure"&gt;
+&lt;svg class="jl-diagram" viewBox="0 0 650 300" role="img" aria-label="A project graph with a diamond import and a module" xmlns="http://www.w3.org/2000/svg"&gt;
+  &lt;defs&gt;&lt;marker id="jl-m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"&gt;&lt;path d="M0,0 L10,5 L0,10 z" class="jl-head"/&gt;&lt;/marker&gt;&lt;/defs&gt;
+  &lt;line x1="0" y1="86" x2="455" y2="86" class="jl-rule jl-dashed"/&gt;
+  &lt;line x1="0" y1="172" x2="455" y2="172" class="jl-rule jl-dashed"/&gt;
+  &lt;text x="0" y="48" text-anchor="start" class="jl-note"&gt;depth 0&lt;/text&gt;
+  &lt;text x="0" y="134" text-anchor="start" class="jl-note"&gt;depth 1&lt;/text&gt;
+  &lt;text x="0" y="220" text-anchor="start" class="jl-note"&gt;depth 2&lt;/text&gt;
+  &lt;rect x="205" y="22" width="130" height="42" rx="8" class="jl-box jl-accent"/&gt;&lt;text x="270" y="48" text-anchor="middle" class="jl-name"&gt;justfile&lt;/text&gt;
+  &lt;rect x="110" y="108" width="130" height="42" rx="8" class="jl-box"/&gt;&lt;text x="175" y="134" text-anchor="middle" class="jl-name"&gt;build.just&lt;/text&gt;
+  &lt;rect x="300" y="108" width="130" height="42" rx="8" class="jl-box"/&gt;&lt;text x="365" y="134" text-anchor="middle" class="jl-name"&gt;deploy.just&lt;/text&gt;
+  &lt;rect x="205" y="194" width="130" height="42" rx="8" class="jl-box"/&gt;&lt;text x="270" y="220" text-anchor="middle" class="jl-name"&gt;shared.just&lt;/text&gt;
+  &lt;line x1="245" y1="64" x2="192" y2="106" class="jl-line" marker-end="url(#jl-m3)"/&gt;
+  &lt;line x1="295" y1="64" x2="348" y2="106" class="jl-line" marker-end="url(#jl-m3)"/&gt;
+  &lt;line x1="192" y1="150" x2="245" y2="192" class="jl-line" marker-end="url(#jl-m3)"/&gt;
+  &lt;line x1="348" y1="150" x2="295" y2="192" class="jl-line" marker-end="url(#jl-m3)"/&gt;
+  &lt;path d="M335 43 H575 V106" class="jl-line jl-dashed" marker-end="url(#jl-m3)"/&gt;
+  &lt;rect x="510" y="108" width="130" height="42" rx="8" class="jl-box jl-dashed"/&gt;&lt;text x="575" y="134" text-anchor="middle" class="jl-name"&gt;docs.just&lt;/text&gt;
+  &lt;text x="575" y="170" text-anchor="middle" class="jl-note"&gt;own scope&lt;/text&gt;
+  &lt;line x1="0" y1="278" x2="34" y2="278" class="jl-line" marker-end="url(#jl-m3)"/&gt;
+  &lt;text x="42" y="282" text-anchor="start" class="jl-note"&gt;import&lt;/text&gt;
+  &lt;line x1="110" y1="278" x2="144" y2="278" class="jl-line jl-dashed" marker-end="url(#jl-m3)"/&gt;
+  &lt;text x="152" y="282" text-anchor="start" class="jl-note"&gt;mod&lt;/text&gt;
+  &lt;rect x="206" y="269" width="18" height="18" rx="4" class="jl-box jl-accent"/&gt;
+  &lt;text x="232" y="282" text-anchor="start" class="jl-note"&gt;root&lt;/text&gt;
+&lt;/svg&gt;
+&lt;figcaption&gt;A project with a diamond import and a module. &lt;code&gt;shared.just&lt;/code&gt; is reached twice but loaded once. &lt;code&gt;docs.just&lt;/code&gt; is a module, so it has a scope of its own and starts again at depth 0.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;A second pass, &lt;code&gt;ImportScope&lt;/code&gt;, walks imports only, once
+from the root and once from each module. It records the order the files
+are reached in and each file’s load depth, the number of imports on the
+path that first reaches it. The root’s walk gives the depths 0, 1, and 2
+in the figure. The next section uses both the order and the depth.&lt;/p&gt;
+&lt;p&gt;All of this loading happens inside the &lt;code&gt;workspace.change&lt;/code&gt;
+that &lt;code&gt;did_change&lt;/code&gt; called in &lt;a href="#the-server"&gt;The
+server&lt;/a&gt;. It applies the edit to the document, with the loop from &lt;a
+href="#three-ways-to-count"&gt;Three ways to count&lt;/a&gt;, and then rebuilds
+every project that includes the file:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb10"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb10-1"&gt;&lt;a href="#cb10-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;pub&lt;/span&gt; &lt;span class="kw"&gt;fn&lt;/span&gt; change(&lt;/span&gt;
+&lt;span id="cb10-2"&gt;&lt;a href="#cb10-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;mut&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-3"&gt;&lt;a href="#cb10-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  params&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="pp"&gt;lsp::&lt;/span&gt;DidChangeTextDocumentParams&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-4"&gt;&lt;a href="#cb10-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="dt"&gt;Result&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="dt"&gt;bool&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-5"&gt;&lt;a href="#cb10-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; uri &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;params&lt;span class="op"&gt;.&lt;/span&gt;text_document&lt;span class="op"&gt;.&lt;/span&gt;uri&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-6"&gt;&lt;a href="#cb10-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb10-7"&gt;&lt;a href="#cb10-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="op"&gt;!&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;documents&lt;span class="op"&gt;.&lt;/span&gt;is_open(uri) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-8"&gt;&lt;a href="#cb10-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;return&lt;/span&gt; &lt;span class="cn"&gt;Ok&lt;/span&gt;(&lt;span class="cn"&gt;false&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-9"&gt;&lt;a href="#cb10-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-10"&gt;&lt;a href="#cb10-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb10-11"&gt;&lt;a href="#cb10-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; roots &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;affected_roots(uri)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-12"&gt;&lt;a href="#cb10-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb10-13"&gt;&lt;a href="#cb10-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;documents&lt;span class="op"&gt;.&lt;/span&gt;change(params)&lt;span class="op"&gt;?;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-14"&gt;&lt;a href="#cb10-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb10-15"&gt;&lt;a href="#cb10-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;load_projects(roots&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="cn"&gt;false&lt;/span&gt;)&lt;span class="op"&gt;?;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb10-16"&gt;&lt;a href="#cb10-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb10-17"&gt;&lt;a href="#cb10-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cn"&gt;Ok&lt;/span&gt;(&lt;span class="cn"&gt;true&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb10-18"&gt;&lt;a href="#cb10-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Projects with no open documents are dropped, and closed documents
+that no remaining project uses are evicted.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;change&lt;/code&gt; returns &lt;code&gt;true&lt;/code&gt;, so &lt;code&gt;update&lt;/code&gt;
+calls &lt;code&gt;publish_diagnostics&lt;/code&gt;. The last two stages,
+&lt;code&gt;ModuleView&lt;/code&gt; and &lt;code&gt;Analyzer&lt;/code&gt;, run from there under
+the read lock.&lt;/p&gt;
+&lt;h3 id="which-definition-wins"&gt;Which definition wins?&lt;/h3&gt;
+&lt;p&gt;Once a project spans several files, the same name can be defined more
+than once. One definition can be marked &lt;code&gt;[linux]&lt;/code&gt; and another
+&lt;code&gt;[macos]&lt;/code&gt;. With &lt;code&gt;set allow-duplicate-recipes&lt;/code&gt;, the
+root can override a recipe from an import, and two imports can both
+define &lt;code&gt;build&lt;/code&gt;. Without the setting those two are errors, in
+&lt;code&gt;just&lt;/code&gt; and in the &lt;code&gt;duplicate-recipe&lt;/code&gt; rule.&lt;/p&gt;
+&lt;p&gt;Hover, go to definition, and every rule have to agree on which
+definition is in effect, and it has to be the one &lt;code&gt;just&lt;/code&gt;
+would run.&lt;/p&gt;
+&lt;p&gt;A &lt;code&gt;ModuleView&lt;/code&gt; is the analysis’s view of one module, where
+the root justfile counts as a module too. It holds the module’s file,
+the files it pulls in through imports, and a table of the symbols they
+define. &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/declarations.rs"
+target="_blank"&gt;&lt;code&gt;Declarations::new&lt;/code&gt;&lt;/a&gt; decides which
+definition goes in the table by giving each one a sort key:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb11"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb11-1"&gt;&lt;a href="#cb11-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;keys&lt;span class="op"&gt;.&lt;/span&gt;push((&lt;/span&gt;
+&lt;span id="cb11-2"&gt;&lt;a href="#cb11-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  declaration&lt;span class="op"&gt;.&lt;/span&gt;is_enabled()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb11-3"&gt;&lt;a href="#cb11-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  Reverse(document&lt;span class="op"&gt;.&lt;/span&gt;load_depth)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb11-4"&gt;&lt;a href="#cb11-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  order&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb11-5"&gt;&lt;a href="#cb11-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  declaration&lt;span class="op"&gt;.&lt;/span&gt;range()&lt;span class="op"&gt;.&lt;/span&gt;start&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb11-6"&gt;&lt;a href="#cb11-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;))&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;For each name, the definition with the largest key wins. In order of
+importance, the fields are:&lt;/p&gt;
+&lt;ol type="1"&gt;
+&lt;li&gt;Whether the definition is enabled. On macOS, a recipe marked
+&lt;code&gt;[macos]&lt;/code&gt; beats one marked &lt;code&gt;[linux]&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;Load depth, reversed. The root beats its imports, and a direct
+import beats a nested one.&lt;/li&gt;
+&lt;li&gt;Load order, for files at the same depth. &lt;code&gt;ImportScope&lt;/code&gt;
+keeps pending imports on a stack, so the import written first is walked
+last, and the file walked last wins.&lt;/li&gt;
+&lt;li&gt;Position in the file. The later definition wins.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;Each field has its own test, with names like
+&lt;code&gt;equal_depth_imports_use_lifo_precedence&lt;/code&gt; and
+&lt;code&gt;root_overrides_imported_declarations&lt;/code&gt;.&lt;/p&gt;
+&lt;h3 id="names"&gt;Names&lt;/h3&gt;
+&lt;p&gt;The table settles which definition a name can refer to. What an
+identifier refers to also depends on where it sits, and scoping in
+&lt;code&gt;just&lt;/code&gt; has a few cases that are easy to get wrong. Take
+parameter defaults:&lt;/p&gt;
+&lt;pre class="just"&gt;&lt;code&gt;target := &amp;quot;prod&amp;quot;
+
+deploy target=target mode=target:
+  ./deploy {{target}} {{mode}}&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;In &lt;code&gt;target=target&lt;/code&gt;, the default is the global
+&lt;code&gt;target&lt;/code&gt;, because a parameter isn’t in scope inside its own
+default. In &lt;code&gt;mode=target&lt;/code&gt;, it’s the parameter
+&lt;code&gt;target&lt;/code&gt;, because earlier parameters are visible to later
+defaults. Inside the body, the parameter &lt;code&gt;target&lt;/code&gt; shadows the
+global.&lt;/p&gt;
+&lt;p&gt;Working out what each identifier refers to is called binding. &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/bindings.rs"
+target="_blank"&gt;&lt;code&gt;Bindings&lt;/code&gt;&lt;/a&gt; ties identifiers in a document
+to a recipe, variable, parameter, function, or builtin, or marks them
+unresolved. It gets parameter defaults right by resolving each default
+against the parameters seen so far, and only then adding the current
+one:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb13"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb13-1"&gt;&lt;a href="#cb13-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="kw"&gt;mut&lt;/span&gt; locals &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;Vec::&lt;/span&gt;new()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-2"&gt;&lt;a href="#cb13-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb13-3"&gt;&lt;a href="#cb13-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="co"&gt;// ...&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-4"&gt;&lt;a href="#cb13-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb13-5"&gt;&lt;a href="#cb13-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="cf"&gt;for&lt;/span&gt; node &lt;span class="kw"&gt;in&lt;/span&gt; parameters_node&lt;span class="op"&gt;.&lt;/span&gt;find_all(&lt;span class="st"&gt;&amp;quot;^parameter, ^variadic_parameter&amp;quot;&lt;/span&gt;) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-6"&gt;&lt;a href="#cb13-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="cn"&gt;Some&lt;/span&gt;(parameter_node) &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;Parameter::&lt;/span&gt;unwrap_variadic(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;node) &lt;span class="cf"&gt;else&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-7"&gt;&lt;a href="#cb13-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;continue&lt;/span&gt;&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-8"&gt;&lt;a href="#cb13-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;};&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-9"&gt;&lt;a href="#cb13-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb13-10"&gt;&lt;a href="#cb13-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="cf"&gt;if&lt;/span&gt; &lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="cn"&gt;Some&lt;/span&gt;(default_node) &lt;span class="op"&gt;=&lt;/span&gt; parameter_node&lt;span class="op"&gt;.&lt;/span&gt;child_by_field_name(&lt;span class="st"&gt;&amp;quot;default&amp;quot;&lt;/span&gt;) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-11"&gt;&lt;a href="#cb13-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;for&lt;/span&gt; identifier &lt;span class="kw"&gt;in&lt;/span&gt; document&lt;span class="op"&gt;.&lt;/span&gt;get_expression_identifiers(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;default_node) &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-12"&gt;&lt;a href="#cb13-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;expression(view&lt;span class="op"&gt;,&lt;/span&gt; document&lt;span class="op"&gt;,&lt;/span&gt; globals&lt;span class="op"&gt;,&lt;/span&gt; identifier&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;locals)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-13"&gt;&lt;a href="#cb13-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-14"&gt;&lt;a href="#cb13-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-15"&gt;&lt;a href="#cb13-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb13-16"&gt;&lt;a href="#cb13-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="co"&gt;// ...&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-17"&gt;&lt;a href="#cb13-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb13-18"&gt;&lt;a href="#cb13-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  locals&lt;span class="op"&gt;.&lt;/span&gt;push((name&lt;span class="op"&gt;,&lt;/span&gt; binding))&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb13-19"&gt;&lt;a href="#cb13-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Attribute arguments have scopes too. Some can see every parameter and
+some only globals, while the &lt;code&gt;value&lt;/code&gt; of an
+&lt;code&gt;[arg(...)]&lt;/code&gt; sees just the parameters before the one it
+describes. Each attribute’s entry in &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/builtins.rs"
+target="_blank"&gt;&lt;code&gt;BUILTINS&lt;/code&gt;&lt;/a&gt;, a hand-written table of 173
+attributes, functions, constants, and settings, records the scope of
+each argument.&lt;/p&gt;
+&lt;p&gt;An identifier that doesn’t resolve becomes a diagnostic, and so does
+a dependency on a recipe that doesn’t exist. If a known name is within
+edit distance two, the diagnostic suggests it and offers a quick fix.
+For &lt;code&gt;buld&lt;/code&gt;, the suggestion is &lt;code&gt;build&lt;/code&gt;:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb14"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb14-1"&gt;&lt;a href="#cb14-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;fn&lt;/span&gt; find_suggestion&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;a&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt;(&lt;/span&gt;
+&lt;span id="cb14-2"&gt;&lt;a href="#cb14-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb14-3"&gt;&lt;a href="#cb14-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  candidates&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="kw"&gt;impl&lt;/span&gt; &lt;span class="bu"&gt;IntoIterator&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;Item &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;a&lt;/span&gt; &lt;span class="dt"&gt;str&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb14-4"&gt;&lt;a href="#cb14-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="dt"&gt;Option&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="dt"&gt;String&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb14-5"&gt;&lt;a href="#cb14-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  candidates&lt;/span&gt;
+&lt;span id="cb14-6"&gt;&lt;a href="#cb14-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;.&lt;/span&gt;into_iter()&lt;/span&gt;
+&lt;span id="cb14-7"&gt;&lt;a href="#cb14-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;.&lt;/span&gt;map(&lt;span class="op"&gt;|&lt;/span&gt;candidate&lt;span class="op"&gt;|&lt;/span&gt; (&lt;span class="pp"&gt;strsim::&lt;/span&gt;levenshtein(&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; candidate)&lt;span class="op"&gt;,&lt;/span&gt; candidate))&lt;/span&gt;
+&lt;span id="cb14-8"&gt;&lt;a href="#cb14-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;.&lt;/span&gt;filter(&lt;span class="op"&gt;|&lt;/span&gt;(distance&lt;span class="op"&gt;,&lt;/span&gt; _)&lt;span class="op"&gt;|&lt;/span&gt; &lt;span class="op"&gt;*&lt;/span&gt;distance &lt;span class="op"&gt;&amp;lt;&lt;/span&gt; &lt;span class="dv"&gt;3&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb14-9"&gt;&lt;a href="#cb14-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;.&lt;/span&gt;min_by(&lt;span class="op"&gt;|&lt;/span&gt;(left_distance&lt;span class="op"&gt;,&lt;/span&gt; left)&lt;span class="op"&gt;,&lt;/span&gt; (right_distance&lt;span class="op"&gt;,&lt;/span&gt; right)&lt;span class="op"&gt;|&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb14-10"&gt;&lt;a href="#cb14-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      left_distance&lt;/span&gt;
+&lt;span id="cb14-11"&gt;&lt;a href="#cb14-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;cmp(right_distance)&lt;/span&gt;
+&lt;span id="cb14-12"&gt;&lt;a href="#cb14-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;.&lt;/span&gt;then_with(&lt;span class="op"&gt;||&lt;/span&gt; left&lt;span class="op"&gt;.&lt;/span&gt;cmp(right))&lt;/span&gt;
+&lt;span id="cb14-13"&gt;&lt;a href="#cb14-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb14-14"&gt;&lt;a href="#cb14-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;.&lt;/span&gt;map(&lt;span class="op"&gt;|&lt;/span&gt;(_&lt;span class="op"&gt;,&lt;/span&gt; candidate)&lt;span class="op"&gt;|&lt;/span&gt; candidate&lt;span class="op"&gt;.&lt;/span&gt;to_owned())&lt;/span&gt;
+&lt;span id="cb14-15"&gt;&lt;a href="#cb14-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Ties go to the candidate that sorts first, so the same typo always
+gets the same suggestion.&lt;/p&gt;
+&lt;h3 id="rules"&gt;Rules&lt;/h3&gt;
+&lt;p&gt;The last stage is the &lt;code&gt;Analyzer&lt;/code&gt;. It runs 61 rules, one
+per file in &lt;a
+href="https://github.com/terror/just-lsp/tree/master/src/rule"
+target="_blank"&gt;&lt;code&gt;src/rule/&lt;/code&gt;&lt;/a&gt;. They catch undefined names,
+dependency cycles, duplicate definitions, unused variables and
+parameters, misplaced attributes, settings with the wrong type,
+deprecated functions, and unstable features used without
+&lt;code&gt;set unstable&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Each rule is declared with a macro. This is the one that catches
+&lt;code&gt;buld&lt;/code&gt;:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb15"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb15-1"&gt;&lt;a href="#cb15-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="pp"&gt;define_rule!&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-2"&gt;&lt;a href="#cb15-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  UnresolvedDependencyRule &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-3"&gt;&lt;a href="#cb15-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    id&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;unresolved-dependency&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-4"&gt;&lt;a href="#cb15-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    title&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;missing dependency&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-5"&gt;&lt;a href="#cb15-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    severity&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-6"&gt;&lt;a href="#cb15-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-7"&gt;&lt;a href="#cb15-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-8"&gt;&lt;a href="#cb15-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb15-9"&gt;&lt;a href="#cb15-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;impl&lt;/span&gt; UnresolvedDependencyRule &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-10"&gt;&lt;a href="#cb15-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;fn&lt;/span&gt; run(context&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;RuleContext&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;_&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="dt"&gt;Vec&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;Diagnostic&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-11"&gt;&lt;a href="#cb15-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    context&lt;/span&gt;
+&lt;span id="cb15-12"&gt;&lt;a href="#cb15-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;recipes(&lt;span class="pp"&gt;Scope::&lt;/span&gt;Local)&lt;/span&gt;
+&lt;span id="cb15-13"&gt;&lt;a href="#cb15-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;flat_map(&lt;span class="op"&gt;|&lt;/span&gt;recipe&lt;span class="op"&gt;|&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;recipe&lt;span class="op"&gt;.&lt;/span&gt;dependencies)&lt;/span&gt;
+&lt;span id="cb15-14"&gt;&lt;a href="#cb15-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;filter_map(&lt;span class="op"&gt;|&lt;/span&gt;dependency&lt;span class="op"&gt;|&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-15"&gt;&lt;a href="#cb15-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="kw"&gt;let&lt;/span&gt; path &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;dependency&lt;span class="op"&gt;.&lt;/span&gt;name&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-16"&gt;&lt;a href="#cb15-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb15-17"&gt;&lt;a href="#cb15-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="cn"&gt;Some&lt;/span&gt;(&lt;span class="cf"&gt;match&lt;/span&gt; context&lt;span class="op"&gt;.&lt;/span&gt;unresolved_recipe(path)&lt;span class="op"&gt;?&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-18"&gt;&lt;a href="#cb15-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          &lt;span class="pp"&gt;UnresolvedRecipe::&lt;/span&gt;Module(segment) &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;Diagnostic::&lt;/span&gt;new(&lt;/span&gt;
+&lt;span id="cb15-19"&gt;&lt;a href="#cb15-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            &lt;span class="pp"&gt;format!&lt;/span&gt;(&lt;span class="st"&gt;&amp;quot;Module `{}` not found&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; segment&lt;span class="op"&gt;.&lt;/span&gt;value)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-20"&gt;&lt;a href="#cb15-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            segment&lt;span class="op"&gt;.&lt;/span&gt;range&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-21"&gt;&lt;a href="#cb15-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          )&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-22"&gt;&lt;a href="#cb15-22" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          &lt;span class="pp"&gt;UnresolvedRecipe::&lt;/span&gt;Recipe &lt;span class="op"&gt;{&lt;/span&gt; suggestion&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="cn"&gt;None&lt;/span&gt; &lt;span class="op"&gt;}&lt;/span&gt; &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;Diagnostic::&lt;/span&gt;new(&lt;/span&gt;
+&lt;span id="cb15-23"&gt;&lt;a href="#cb15-23" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            &lt;span class="pp"&gt;format!&lt;/span&gt;(&lt;span class="st"&gt;&amp;quot;Recipe `{path}` not found&amp;quot;&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-24"&gt;&lt;a href="#cb15-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            dependency&lt;span class="op"&gt;.&lt;/span&gt;range&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-25"&gt;&lt;a href="#cb15-25" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          )&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-26"&gt;&lt;a href="#cb15-26" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          &lt;span class="pp"&gt;UnresolvedRecipe::&lt;/span&gt;Recipe &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-27"&gt;&lt;a href="#cb15-27" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            suggestion&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="cn"&gt;Some&lt;/span&gt;(suggestion)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-28"&gt;&lt;a href="#cb15-28" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          &lt;span class="op"&gt;}&lt;/span&gt; &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;Diagnostic::&lt;/span&gt;new(&lt;/span&gt;
+&lt;span id="cb15-29"&gt;&lt;a href="#cb15-29" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            &lt;span class="pp"&gt;format!&lt;/span&gt;(&lt;span class="st"&gt;&amp;quot;Recipe `{path}` not found. Did you mean `{suggestion}`?&amp;quot;&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-30"&gt;&lt;a href="#cb15-30" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            dependency&lt;span class="op"&gt;.&lt;/span&gt;range&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-31"&gt;&lt;a href="#cb15-31" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          )&lt;/span&gt;
+&lt;span id="cb15-32"&gt;&lt;a href="#cb15-32" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          &lt;span class="op"&gt;.&lt;/span&gt;quickfix(&lt;span class="pp"&gt;Quickfix::&lt;/span&gt;replacement(&lt;/span&gt;
+&lt;span id="cb15-33"&gt;&lt;a href="#cb15-33" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            path&lt;span class="op"&gt;.&lt;/span&gt;name()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-34"&gt;&lt;a href="#cb15-34" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;            suggestion&lt;span class="op"&gt;.&lt;/span&gt;name()&lt;span class="op"&gt;.&lt;/span&gt;value&lt;span class="op"&gt;.&lt;/span&gt;clone()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-35"&gt;&lt;a href="#cb15-35" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;          ))&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-36"&gt;&lt;a href="#cb15-36" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb15-37"&gt;&lt;a href="#cb15-37" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb15-38"&gt;&lt;a href="#cb15-38" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;collect()&lt;/span&gt;
+&lt;span id="cb15-39"&gt;&lt;a href="#cb15-39" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb15-40"&gt;&lt;a href="#cb15-40" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;The macro generates the &lt;code&gt;Rule&lt;/code&gt; impl and registers the rule
+with &lt;a href="https://github.com/dtolnay/inventory"
+target="_blank"&gt;&lt;code&gt;inventory&lt;/code&gt;&lt;/a&gt;:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb16"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb16-1"&gt;&lt;a href="#cb16-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="pp"&gt;inventory::submit!&lt;/span&gt;(&lt;span class="op"&gt;&amp;amp;$&lt;/span&gt;name &lt;span class="kw"&gt;as&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;dyn&lt;/span&gt; Rule)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;&lt;code&gt;inventory&lt;/code&gt; collects the registrations at startup, before
+&lt;code&gt;main&lt;/code&gt; runs. There’s no table of rules to keep in sync, so
+adding a rule means adding a file and its &lt;code&gt;mod&lt;/code&gt; line. The
+analyzer runs whatever was registered:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb17"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb17-1"&gt;&lt;a href="#cb17-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; context &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;RuleContext::&lt;/span&gt;new(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;view)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-2"&gt;&lt;a href="#cb17-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb17-3"&gt;&lt;a href="#cb17-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="kw"&gt;default&lt;/span&gt; &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;Config::&lt;/span&gt;&lt;span class="kw"&gt;default&lt;/span&gt;()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-4"&gt;&lt;a href="#cb17-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb17-5"&gt;&lt;a href="#cb17-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; config &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;config&lt;span class="op"&gt;.&lt;/span&gt;unwrap_or(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;default&lt;/span&gt;)&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-6"&gt;&lt;a href="#cb17-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb17-7"&gt;&lt;a href="#cb17-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="kw"&gt;mut&lt;/span&gt; diagnostics &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="pp"&gt;inventory::iter::&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;dyn&lt;/span&gt; Rule&lt;span class="op"&gt;&amp;gt;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-8"&gt;&lt;a href="#cb17-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;into_iter()&lt;/span&gt;
+&lt;span id="cb17-9"&gt;&lt;a href="#cb17-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;flat_map(&lt;span class="op"&gt;|&lt;/span&gt;rule&lt;span class="op"&gt;|&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-10"&gt;&lt;a href="#cb17-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="kw"&gt;let&lt;/span&gt; &lt;span class="cn"&gt;Some&lt;/span&gt;(severity) &lt;span class="op"&gt;=&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-11"&gt;&lt;a href="#cb17-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      config&lt;span class="op"&gt;.&lt;/span&gt;rule_config(rule&lt;span class="op"&gt;.&lt;/span&gt;id())&lt;span class="op"&gt;.&lt;/span&gt;severity(rule&lt;span class="op"&gt;.&lt;/span&gt;severity())&lt;/span&gt;
+&lt;span id="cb17-12"&gt;&lt;a href="#cb17-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;else&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-13"&gt;&lt;a href="#cb17-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="cf"&gt;return&lt;/span&gt; &lt;span class="pp"&gt;Vec::&lt;/span&gt;new()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-14"&gt;&lt;a href="#cb17-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;};&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-15"&gt;&lt;a href="#cb17-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb17-16"&gt;&lt;a href="#cb17-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    rule&lt;/span&gt;
+&lt;span id="cb17-17"&gt;&lt;a href="#cb17-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;run(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;context)&lt;/span&gt;
+&lt;span id="cb17-18"&gt;&lt;a href="#cb17-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;into_iter()&lt;/span&gt;
+&lt;span id="cb17-19"&gt;&lt;a href="#cb17-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;map(&lt;span class="op"&gt;|&lt;/span&gt;diagnostic&lt;span class="op"&gt;|&lt;/span&gt; Diagnostic &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-20"&gt;&lt;a href="#cb17-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        id&lt;span class="op"&gt;:&lt;/span&gt; rule&lt;span class="op"&gt;.&lt;/span&gt;id()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-21"&gt;&lt;a href="#cb17-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        display&lt;span class="op"&gt;:&lt;/span&gt; rule&lt;span class="op"&gt;.&lt;/span&gt;title()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-22"&gt;&lt;a href="#cb17-22" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        severity&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb17-23"&gt;&lt;a href="#cb17-23" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        &lt;span class="op"&gt;..&lt;/span&gt;diagnostic&lt;/span&gt;
+&lt;span id="cb17-24"&gt;&lt;a href="#cb17-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb17-25"&gt;&lt;a href="#cb17-25" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;.&lt;/span&gt;collect()&lt;/span&gt;
+&lt;span id="cb17-26"&gt;&lt;a href="#cb17-26" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb17-27"&gt;&lt;a href="#cb17-27" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="pp"&gt;collect::&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="dt"&gt;Vec&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;_&lt;span class="op"&gt;&amp;gt;&amp;gt;&lt;/span&gt;()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Several rules need the same facts: bindings, attributes, function
+calls, which definitions are used. &lt;code&gt;RuleContext&lt;/code&gt; gathers
+these once per analysis pass and shares them.&lt;/p&gt;
+&lt;p&gt;You can change a rule’s severity, or turn it off, in your editor
+settings or in a &lt;code&gt;just-lsp.toml&lt;/code&gt; beside the root justfile or
+in a directory above it:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb18"&gt;&lt;pre
+class="sourceCode toml"&gt;&lt;code class="sourceCode toml"&gt;&lt;span id="cb18-1"&gt;&lt;a href="#cb18-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;[rules]&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb18-2"&gt;&lt;a href="#cb18-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="dt"&gt;unused-recipe-parameter&lt;/span&gt; &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;off&amp;quot;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb18-3"&gt;&lt;a href="#cb18-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="dt"&gt;unresolved-dependency&lt;/span&gt; &lt;span class="op"&gt;=&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;warning&amp;quot;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;The rules have documentation pages that state their default severity.
+A test reads those pages and fails if one disagrees with the code.&lt;/p&gt;
+&lt;h3 id="cycles"&gt;Cycles&lt;/h3&gt;
+&lt;p&gt;Circular imports were found by the loader, back in &lt;a
+href="#projects"&gt;Projects&lt;/a&gt;, so their rule only has to report them.
+Cycles between recipes have to be searched for:&lt;/p&gt;
+&lt;pre class="just"&gt;&lt;code&gt;foo: bar
+bar: baz
+baz: bar&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The simplest check, flagging every recipe that can reach a cycle,
+would also report &lt;code&gt;foo&lt;/code&gt;, which only depends on the cycle. The
+diagnostics should go on &lt;code&gt;bar&lt;/code&gt; and &lt;code&gt;baz&lt;/code&gt;, since
+those are the recipes you’d have to edit.&lt;/p&gt;
+&lt;figure class="jl-figure"&gt;
+&lt;svg class="jl-diagram" viewBox="0 0 650 200" role="img" aria-label="Only recipes inside a strongly connected component are reported" xmlns="http://www.w3.org/2000/svg"&gt;
+  &lt;defs&gt;&lt;marker id="jl-m4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"&gt;&lt;path d="M0,0 L10,5 L0,10 z" class="jl-head"/&gt;&lt;/marker&gt;&lt;/defs&gt;
+  &lt;rect x="225" y="34" width="410" height="150" rx="14" class="jl-frame jl-accent jl-dashed"/&gt;
+  &lt;text x="430" y="24" text-anchor="middle" class="jl-note"&gt;strongly connected component&lt;/text&gt;
+  &lt;rect x="20" y="66" width="120" height="44" rx="8" class="jl-box"/&gt;&lt;text x="80" y="93" text-anchor="middle" class="jl-name"&gt;foo&lt;/text&gt;
+  &lt;rect x="255" y="66" width="120" height="44" rx="8" class="jl-box"/&gt;&lt;text x="315" y="93" text-anchor="middle" class="jl-name"&gt;bar&lt;/text&gt;
+  &lt;rect x="485" y="66" width="120" height="44" rx="8" class="jl-box"/&gt;&lt;text x="545" y="93" text-anchor="middle" class="jl-name"&gt;baz&lt;/text&gt;
+  &lt;line x1="140" y1="88" x2="253" y2="88" class="jl-line" marker-end="url(#jl-m4)"/&gt;
+  &lt;text x="181" y="80" text-anchor="middle" class="jl-note"&gt;depends on&lt;/text&gt;
+  &lt;path d="M375 78 C410 52 450 52 483 78" class="jl-line" marker-end="url(#jl-m4)"/&gt;
+  &lt;path d="M485 98 C450 124 410 124 377 98" class="jl-line" marker-end="url(#jl-m4)"/&gt;
+  &lt;text x="80" y="134" text-anchor="middle" class="jl-note"&gt;not reported&lt;/text&gt;
+  &lt;text x="315" y="148" text-anchor="middle" class="jl-mono jl-hot"&gt;bar → baz → bar&lt;/text&gt;
+  &lt;text x="545" y="148" text-anchor="middle" class="jl-mono jl-hot"&gt;baz → bar → baz&lt;/text&gt;
+  &lt;text x="315" y="168" text-anchor="middle" class="jl-note"&gt;reported&lt;/text&gt;
+  &lt;text x="545" y="168" text-anchor="middle" class="jl-note"&gt;reported&lt;/text&gt;
+&lt;/svg&gt;
+&lt;figcaption&gt;&lt;code&gt;foo&lt;/code&gt; depends on a cycle but is not part of one, so only &lt;code&gt;bar&lt;/code&gt; and &lt;code&gt;baz&lt;/code&gt; are reported.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;&lt;a href="https://github.com/terror/just-lsp/blob/master/src/graph.rs"
+target="_blank"&gt;&lt;code&gt;Graph&lt;/code&gt;&lt;/a&gt; finds &lt;a
+href="https://en.wikipedia.org/wiki/Strongly_connected_component"
+target="_blank"&gt;strongly connected components&lt;/a&gt; with Kosaraju’s
+algorithm, written iteratively so that a long dependency chain can’t
+overflow the stack.&lt;/p&gt;
+&lt;p&gt;A recipe is reported only if one of its own dependencies is in the
+same component. A breadth-first search from the first such dependency
+finds the shortest path back to the recipe, and that path goes in the
+message:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;Recipe `bar` has circular dependency `bar -&amp;gt; baz -&amp;gt; bar`&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Cycles between variables, as in &lt;code&gt;a := b&lt;/code&gt; and
+&lt;code&gt;b := a&lt;/code&gt;, are found with the same &lt;code&gt;Graph&lt;/code&gt;
+type.&lt;/p&gt;
+&lt;h3 id="one-file-many-projects"&gt;One file, many projects&lt;/h3&gt;
+&lt;p&gt;So far each file has been analyzed as part of one project. A file can
+belong to more than one. Suppose &lt;code&gt;shared.just&lt;/code&gt; is imported by
+two roots, &lt;code&gt;./justfile&lt;/code&gt; and &lt;code&gt;./api/justfile&lt;/code&gt;. The
+two projects can have different variables in scope, and a reference in
+&lt;code&gt;shared.just&lt;/code&gt; may resolve in one and fail in the other.&lt;/p&gt;
+&lt;p&gt;The workspace analyzes the file once for every project and module
+that loads it and combines the results with &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/diagnostic.rs"
+target="_blank"&gt;&lt;code&gt;Diagnostic::merge&lt;/code&gt;&lt;/a&gt;. It keeps the
+diagnostics from every pass, minus duplicates, and keeps a quick fix
+only if every pass proposes it.&lt;/p&gt;
+&lt;figure class="jl-figure"&gt;
+&lt;svg class="jl-diagram" viewBox="0 0 650 220" role="img" aria-label="Merging the diagnostics of a file shared by two projects" xmlns="http://www.w3.org/2000/svg"&gt;
+  &lt;defs&gt;&lt;marker id="jl-m5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"&gt;&lt;path d="M0,0 L10,5 L0,10 z" class="jl-head"/&gt;&lt;/marker&gt;&lt;/defs&gt;
+  &lt;rect x="5" y="10" width="190" height="86" rx="8" class="jl-box"/&gt;&lt;text x="100" y="36" text-anchor="middle" class="jl-name"&gt;in ./justfile&lt;/text&gt;&lt;text x="100" y="60" text-anchor="middle" class="jl-mono"&gt;version not found&lt;/text&gt;&lt;text x="100" y="80" text-anchor="middle" class="jl-note"&gt;fix: rename to versions&lt;/text&gt;
+  &lt;rect x="5" y="124" width="190" height="86" rx="8" class="jl-box"/&gt;&lt;text x="100" y="150" text-anchor="middle" class="jl-name"&gt;in ./api/justfile&lt;/text&gt;&lt;text x="100" y="174" text-anchor="middle" class="jl-mono"&gt;no diagnostics&lt;/text&gt;&lt;text x="100" y="194" text-anchor="middle" class="jl-note"&gt;version is defined here&lt;/text&gt;
+  &lt;rect x="245" y="67" width="160" height="86" rx="8" class="jl-box"/&gt;&lt;text x="325" y="93" text-anchor="middle" class="jl-mono"&gt;Diagnostic::merge&lt;/text&gt;&lt;text x="325" y="117" text-anchor="middle" class="jl-note"&gt;diagnostics: union&lt;/text&gt;&lt;text x="325" y="135" text-anchor="middle" class="jl-note"&gt;fixes: intersection&lt;/text&gt;
+  &lt;line x1="195" y1="53" x2="243" y2="92" class="jl-line" marker-end="url(#jl-m5)"/&gt;
+  &lt;line x1="195" y1="167" x2="243" y2="128" class="jl-line" marker-end="url(#jl-m5)"/&gt;
+  &lt;line x1="405" y1="110" x2="453" y2="110" class="jl-line" marker-end="url(#jl-m5)"/&gt;
+  &lt;rect x="455" y="67" width="190" height="86" rx="8" class="jl-box jl-accent"/&gt;&lt;text x="550" y="93" text-anchor="middle" class="jl-name"&gt;shown in shared.just&lt;/text&gt;&lt;text x="550" y="117" text-anchor="middle" class="jl-mono"&gt;version not found&lt;/text&gt;&lt;text x="550" y="137" text-anchor="middle" class="jl-note"&gt;no quick fix&lt;/text&gt;
+&lt;/svg&gt;
+&lt;figcaption&gt;Diagnostics are unioned and quick fixes are intersected.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Here, renaming &lt;code&gt;version&lt;/code&gt; to &lt;code&gt;versions&lt;/code&gt; would
+fix &lt;code&gt;./justfile&lt;/code&gt; and break &lt;code&gt;./api/justfile&lt;/code&gt;, so
+the diagnostic appears without a fix.&lt;/p&gt;
+&lt;p&gt;That’s the end of the pipeline. The merged diagnostics go back to
+&lt;code&gt;publish_diagnostics&lt;/code&gt;, which sends the editor a
+&lt;code&gt;publishDiagnostics&lt;/code&gt; for the edited file, and
+&lt;code&gt;buld&lt;/code&gt; gets its underline.&lt;/p&gt;
+&lt;h3 id="everything-else"&gt;Everything else&lt;/h3&gt;
+&lt;p&gt;The other features are requests. They take the read lock and mostly
+answer from the documents and projects the last edit left behind.&lt;/p&gt;
+&lt;p&gt;For builtins, hover and completion read from the
+&lt;code&gt;BUILTINS&lt;/code&gt; table. Each entry has Markdown documentation, and
+attributes and functions have a signature. Attribute entries also record
+where the attribute is allowed, and the rules read the same data.&lt;/p&gt;
+&lt;p&gt;Go to definition, find references, and rename go through &lt;a
+href="https://github.com/terror/just-lsp/blob/master/src/resolver.rs"
+target="_blank"&gt;&lt;code&gt;Resolver&lt;/code&gt;&lt;/a&gt;, which maps an identifier to a
+&lt;code&gt;Symbol&lt;/code&gt; and then to every place that symbol appears, in any
+file of the project.&lt;/p&gt;
+&lt;p&gt;Semantic tokens come from &lt;code&gt;tree-sitter-highlight&lt;/code&gt;. It runs
+the grammar’s &lt;code&gt;highlights.scm&lt;/code&gt; queries, the kind editors use
+for tree-sitter highlighting, and maps the results onto LSP token types.
+You get that highlighting whether or not your editor ships a tree-sitter
+grammar for &lt;code&gt;just&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;just&lt;/code&gt; already has a formatter, and I didn’t want a second
+one that could disagree with it. So formatting writes the buffer to a
+temporary file next to the original and runs &lt;code&gt;just --fmt&lt;/code&gt; on
+it. The cost is that formatting only works if &lt;code&gt;just&lt;/code&gt; is on
+your &lt;code&gt;PATH&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Code lenses put a Run button above each recipe. Clicking it runs
+&lt;code&gt;just --justfile &amp;lt;path&amp;gt; &amp;lt;recipe&amp;gt;&lt;/code&gt; and streams the
+output into a buffer in the editor. Recipes with required arguments
+can’t be run this way yet.&lt;/p&gt;
+&lt;p&gt;Other requests include document links, document symbols, folding
+ranges, selection ranges, and workspace symbols.&lt;/p&gt;
+&lt;h3 id="outside-the-editor"&gt;Outside the editor&lt;/h3&gt;
+&lt;p&gt;The analysis doesn’t depend on an editor. It’s also available as a
+subcommand and as a WebAssembly module.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;just-lsp analyze&lt;/code&gt; runs the rules on a justfile and prints
+the results with &lt;a href="https://github.com/zesterer/ariadne"
+target="_blank"&gt;ariadne&lt;/a&gt;:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;warning[unused-variable]: unused variable
+   ╭─[ justfile:1:1 ]
+   │
+ 1 │ version := &amp;quot;1.0&amp;quot;
+   │ ───┬───
+   │    ╰───── Variable `version` appears unused
+───╯
+error[unresolved-dependency]: missing dependency
+   ╭─[ justfile:3:8 ]
+   │
+ 3 │ build: compile
+   │        ───┬───
+   │           ╰───── Recipe `compile` not found
+───╯
+error[unresolved-dependency]: missing dependency
+   ╭─[ justfile:6:7 ]
+   │
+ 6 │ test: buld
+   │       ──┬─
+   │         ╰─── Recipe `buld` not found. Did you mean `build`?
+───╯
+error[undefined-identifier]: undefined identifier
+    ╭─[ justfile:10:25 ]
+    │
+ 10 │   ./deploy {{target}} {{verison}}
+    │                         ───┬───
+    │                            ╰───── Variable `verison` not found. Did you mean `version`?
+────╯&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The third diagnostic is the &lt;code&gt;buld&lt;/code&gt; from the start of this
+post. The command exits with a non-zero status if there are errors, so
+it can run in CI.&lt;/p&gt;
+&lt;p&gt;&lt;a
+href="https://github.com/terror/just-lsp/tree/master/crates/just-lsp-wasm"
+target="_blank"&gt;&lt;code&gt;just-lsp-wasm&lt;/code&gt;&lt;/a&gt; wraps
+&lt;code&gt;Analyzer&lt;/code&gt; and &lt;code&gt;Resolver&lt;/code&gt; with
+&lt;code&gt;wasm-bindgen&lt;/code&gt;, and &lt;a
+href="https://github.com/1Password/typeshare"
+target="_blank"&gt;typeshare&lt;/a&gt; generates matching TypeScript types. The
+&lt;a href="https://www.just-lsp.systems/playground"
+target="_blank"&gt;playground&lt;/a&gt; on the website uses it to show
+diagnostics, hovers, and quick fixes in the browser, without a
+server.&lt;/p&gt;
+&lt;h3 id="testing"&gt;Testing&lt;/h3&gt;
+&lt;p&gt;Most of the bugs I’ve fixed came from two parts interacting: an emoji
+inside an edit, an imported file open with unsaved changes, a diamond
+import, a parameter default that refers to an earlier parameter. Tests
+at a single level wouldn’t catch those.&lt;/p&gt;
+&lt;p&gt;The lowest level covers the primitives: Unicode conversions, rope
+edits, range math, and the selector language. Above that, rules are
+tested with an &lt;code&gt;AnalyzerTest&lt;/code&gt; builder that takes a justfile,
+any other files it needs, and the exact diagnostics expected. This one
+is from &lt;code&gt;unresolved-dependency&lt;/code&gt;:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb22"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb22-1"&gt;&lt;a href="#cb22-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="pp"&gt;AnalyzerTest::&lt;/span&gt;new(&lt;span class="pp"&gt;indoc!&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-2"&gt;&lt;a href="#cb22-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="st"&gt;&amp;quot;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-3"&gt;&lt;a href="#cb22-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;  foo:&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-4"&gt;&lt;a href="#cb22-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;    echo &lt;/span&gt;&lt;span class="sc"&gt;\&amp;quot;&lt;/span&gt;&lt;span class="st"&gt;foo&lt;/span&gt;&lt;span class="sc"&gt;\&amp;quot;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-5"&gt;&lt;a href="#cb22-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
+&lt;span id="cb22-6"&gt;&lt;a href="#cb22-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;  bar: baz&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-7"&gt;&lt;a href="#cb22-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;    echo &lt;/span&gt;&lt;span class="sc"&gt;\&amp;quot;&lt;/span&gt;&lt;span class="st"&gt;bar&lt;/span&gt;&lt;span class="sc"&gt;\&amp;quot;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-8"&gt;&lt;a href="#cb22-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;  &amp;quot;&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-9"&gt;&lt;a href="#cb22-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb22-10"&gt;&lt;a href="#cb22-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;.&lt;/span&gt;error(&lt;/span&gt;
+&lt;span id="cb22-11"&gt;&lt;a href="#cb22-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="st"&gt;&amp;quot;Recipe `baz` not found. Did you mean `bar`?&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-12"&gt;&lt;a href="#cb22-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="pp"&gt;lsp::Range::&lt;/span&gt;at(&lt;span class="dv"&gt;3&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;5&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;3&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;8&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb22-13"&gt;&lt;a href="#cb22-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;)&lt;/span&gt;
+&lt;span id="cb22-14"&gt;&lt;a href="#cb22-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;.&lt;/span&gt;run()&lt;span class="op"&gt;;&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Protocol tests use a &lt;code&gt;Test&lt;/code&gt; builder that drives a real
+server through &lt;code&gt;tower-test&lt;/code&gt;. Each one sends a sequence of
+opens, changes, closes, saves, and file-watch events, and checks every
+response.&lt;/p&gt;
+&lt;p&gt;In this one, a justfile imports &lt;code&gt;foo.just&lt;/code&gt;, which imports
+&lt;code&gt;bar.just&lt;/code&gt;. Opening &lt;code&gt;foo.just&lt;/code&gt; with an empty
+buffer makes &lt;code&gt;bar&lt;/code&gt; unresolvable, so a hover on
+&lt;code&gt;bar&lt;/code&gt; returns nothing. Closing &lt;code&gt;foo.just&lt;/code&gt; without
+saving restores the version on disk, and the hover works again:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb23"&gt;&lt;pre
+class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb23-1"&gt;&lt;a href="#cb23-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="pp"&gt;Test::&lt;/span&gt;new()&lt;/span&gt;
+&lt;span id="cb23-2"&gt;&lt;a href="#cb23-2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;file(&lt;span class="st"&gt;&amp;quot;foo.just&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;import &amp;#39;bar.just&amp;#39;&amp;quot;&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-3"&gt;&lt;a href="#cb23-3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;file(&lt;span class="st"&gt;&amp;quot;bar.just&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;bar:&amp;quot;&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-4"&gt;&lt;a href="#cb23-4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;initialize()&lt;/span&gt;
+&lt;span id="cb23-5"&gt;&lt;a href="#cb23-5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;open(&lt;span class="st"&gt;&amp;quot;justfile&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;import &amp;#39;foo.just&amp;#39;&lt;/span&gt;&lt;span class="sc"&gt;\n\n&lt;/span&gt;&lt;span class="st"&gt;foo: bar&amp;quot;&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-6"&gt;&lt;a href="#cb23-6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;open(&lt;span class="st"&gt;&amp;quot;foo.just&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;&amp;quot;&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-7"&gt;&lt;a href="#cb23-7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;hover(&lt;span class="st"&gt;&amp;quot;justfile&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="pp"&gt;lsp::Position::&lt;/span&gt;new(&lt;span class="dv"&gt;2&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;5&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="cn"&gt;None&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-8"&gt;&lt;a href="#cb23-8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;close(&lt;span class="st"&gt;&amp;quot;foo.just&amp;quot;&lt;/span&gt;)&lt;/span&gt;
+&lt;span id="cb23-9"&gt;&lt;a href="#cb23-9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;hover(&lt;/span&gt;
+&lt;span id="cb23-10"&gt;&lt;a href="#cb23-10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="st"&gt;&amp;quot;justfile&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-11"&gt;&lt;a href="#cb23-11" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="pp"&gt;lsp::Position::&lt;/span&gt;new(&lt;span class="dv"&gt;2&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;5&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-12"&gt;&lt;a href="#cb23-12" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cn"&gt;Some&lt;/span&gt;(&lt;span class="pp"&gt;lsp::&lt;/span&gt;Hover &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-13"&gt;&lt;a href="#cb23-13" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      contents&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="pp"&gt;lsp::HoverContents::&lt;/span&gt;Markup(&lt;span class="pp"&gt;lsp::&lt;/span&gt;MarkupContent &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-14"&gt;&lt;a href="#cb23-14" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        kind&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="pp"&gt;lsp::MarkupKind::&lt;/span&gt;PlainText&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-15"&gt;&lt;a href="#cb23-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;        value&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;bar:&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;.&lt;/span&gt;into()&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-16"&gt;&lt;a href="#cb23-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="op"&gt;}&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-17"&gt;&lt;a href="#cb23-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      range&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="cn"&gt;Some&lt;/span&gt;(&lt;span class="pp"&gt;lsp::Range::&lt;/span&gt;at(&lt;span class="dv"&gt;2&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;5&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;2&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="dv"&gt;8&lt;/span&gt;))&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-18"&gt;&lt;a href="#cb23-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb23-19"&gt;&lt;a href="#cb23-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  )&lt;/span&gt;
+&lt;span id="cb23-20"&gt;&lt;a href="#cb23-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;run()&lt;/span&gt;
+&lt;span id="cb23-21"&gt;&lt;a href="#cb23-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;.&lt;/span&gt;&lt;span class="kw"&gt;await&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;Integration tests run the compiled binary against temporary
+directories, and the examples in doc comments on public functions run as
+tests too.&lt;/p&gt;
+&lt;p&gt;There are also two &lt;code&gt;cargo fuzz&lt;/code&gt; targets. One feeds
+arbitrary bytes to the parser and the other feeds arbitrary strings to
+the analyzer. Inputs that crashed or hung are kept in
+&lt;code&gt;fuzz/regressions&lt;/code&gt;. A separate unit test nests an expression
+a thousand parentheses deep, to check that nothing overflows the
+stack.&lt;/p&gt;
+&lt;h3 id="whats-next"&gt;What’s next&lt;/h3&gt;
+&lt;p&gt;The single lock and the whole-project rebuilds have held up for
+justfiles of ordinary size. They do worse in large multi-file projects.
+In one from the GitHub sample, 17,600 lines in 48 files, an edit to a
+74-line module takes 171 ms.&lt;/p&gt;
+&lt;p&gt;I plan on caching each file’s analysis, so that an edit only redoes
+the file it touched and the files that depend on it. I’d also like to
+cancel requests that a newer edit has made stale.&lt;/p&gt;
+&lt;p&gt;To try it:&lt;/p&gt;
+&lt;div class="sourceCode" id="cb24"&gt;&lt;pre
+class="sourceCode sh"&gt;&lt;code class="sourceCode bash"&gt;&lt;span id="cb24-1"&gt;&lt;a href="#cb24-1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="ex"&gt;cargo&lt;/span&gt; install just-lsp&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;p&gt;The &lt;a href="https://www.just-lsp.systems/documentation"
+target="_blank"&gt;documentation&lt;/a&gt; covers setup for Neovim, VS Code, and
+Zed.&lt;/p&gt;</description>
+<link>https://liam.rs/posts/inside-the-just-language-server/</link>
+<pubDate>Wed, 09 Dec 2026 00:00:00 +0000</pubDate>
+<guid>https://liam.rs/posts/inside-the-just-language-server/</guid>
+</item>
+<item>
 <title>Python in the browser</title>
 <description>&lt;p&gt;I recently wrote and distributed a &lt;a
 href="https://pypi.org/project/pqg/" target="_blank"&gt;Python package&lt;/a&gt;
@@ -892,21 +1840,21 @@ class="sourceCode rust"&gt;&lt;code class="sourceCode rust"&gt;&lt;span id="cb4-
 &lt;span id="cb4-15"&gt;&lt;a href="#cb4-15" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
 &lt;span id="cb4-16"&gt;&lt;a href="#cb4-16" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;impl&lt;/span&gt; &lt;span class="bu"&gt;From&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="pp"&gt;io::&lt;/span&gt;&lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="cf"&gt;for&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-17"&gt;&lt;a href="#cb4-17" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;fn&lt;/span&gt; from(err&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="pp"&gt;io::&lt;/span&gt;&lt;span class="bu"&gt;Error&lt;/span&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
-&lt;span id="cb4-18"&gt;&lt;a href="#cb4-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="pp"&gt;::&lt;/span&gt;IoError(err)&lt;/span&gt;
+&lt;span id="cb4-18"&gt;&lt;a href="#cb4-18" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="pp"&gt;Error::&lt;/span&gt;IoError(err)&lt;/span&gt;
 &lt;span id="cb4-19"&gt;&lt;a href="#cb4-19" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-20"&gt;&lt;a href="#cb4-20" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-21"&gt;&lt;a href="#cb4-21" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
 &lt;span id="cb4-22"&gt;&lt;a href="#cb4-22" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;impl&lt;/span&gt; &lt;span class="bu"&gt;From&lt;/span&gt;&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="pp"&gt;reqwest::&lt;/span&gt;&lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt; &lt;span class="cf"&gt;for&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-23"&gt;&lt;a href="#cb4-23" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;fn&lt;/span&gt; from(err&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="pp"&gt;reqwest::&lt;/span&gt;&lt;span class="bu"&gt;Error&lt;/span&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
-&lt;span id="cb4-24"&gt;&lt;a href="#cb4-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="pp"&gt;::&lt;/span&gt;ApiError(err)&lt;/span&gt;
+&lt;span id="cb4-24"&gt;&lt;a href="#cb4-24" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="pp"&gt;Error::&lt;/span&gt;ApiError(err)&lt;/span&gt;
 &lt;span id="cb4-25"&gt;&lt;a href="#cb4-25" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-26"&gt;&lt;a href="#cb4-26" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-27"&gt;&lt;a href="#cb4-27" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;/span&gt;
 &lt;span id="cb4-28"&gt;&lt;a href="#cb4-28" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="kw"&gt;impl&lt;/span&gt; &lt;span class="bu"&gt;Display&lt;/span&gt; &lt;span class="cf"&gt;for&lt;/span&gt; &lt;span class="bu"&gt;Error&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-29"&gt;&lt;a href="#cb4-29" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="kw"&gt;fn&lt;/span&gt; fmt(&lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;self&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; f&lt;span class="op"&gt;:&lt;/span&gt; &lt;span class="op"&gt;&amp;amp;&lt;/span&gt;&lt;span class="kw"&gt;mut&lt;/span&gt; &lt;span class="pp"&gt;fmt::&lt;/span&gt;Formatter&lt;span class="op"&gt;&amp;lt;&lt;/span&gt;&lt;span class="ot"&gt;&amp;#39;_&lt;/span&gt;&lt;span class="op"&gt;&amp;gt;&lt;/span&gt;) &lt;span class="op"&gt;-&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;fmt::&lt;/span&gt;&lt;span class="dt"&gt;Result&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-30"&gt;&lt;a href="#cb4-30" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="cf"&gt;match&lt;/span&gt; &lt;span class="kw"&gt;self&lt;/span&gt; &lt;span class="op"&gt;{&lt;/span&gt;&lt;/span&gt;
-&lt;span id="cb4-31"&gt;&lt;a href="#cb4-31" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="pp"&gt;::&lt;/span&gt;IoError(e) &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;write!&lt;/span&gt;(f&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;IO Error: {}&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; e)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
-&lt;span id="cb4-32"&gt;&lt;a href="#cb4-32" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="bu"&gt;Error&lt;/span&gt;&lt;span class="pp"&gt;::&lt;/span&gt;ApiError(e) &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;write!&lt;/span&gt;(f&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;Api Error: {}&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; e)&lt;/span&gt;
+&lt;span id="cb4-31"&gt;&lt;a href="#cb4-31" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="pp"&gt;Error::&lt;/span&gt;IoError(e) &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;write!&lt;/span&gt;(f&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;IO Error: {}&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; e)&lt;span class="op"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="cb4-32"&gt;&lt;a href="#cb4-32" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="pp"&gt;Error::&lt;/span&gt;ApiError(e) &lt;span class="op"&gt;=&amp;gt;&lt;/span&gt; &lt;span class="pp"&gt;write!&lt;/span&gt;(f&lt;span class="op"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;Api Error: {}&amp;quot;&lt;/span&gt;&lt;span class="op"&gt;,&lt;/span&gt; e)&lt;/span&gt;
 &lt;span id="cb4-33"&gt;&lt;a href="#cb4-33" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-34"&gt;&lt;a href="#cb4-34" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="cb4-35"&gt;&lt;a href="#cb4-35" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="op"&gt;}&lt;/span&gt;&lt;/span&gt;
