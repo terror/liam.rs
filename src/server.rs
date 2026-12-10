@@ -7,17 +7,9 @@ pub(crate) struct Server {
 
 impl Server {
   fn content_type(path: &Path) -> &'static str {
-    match path.extension().and_then(|extension| extension.to_str()) {
-      Some("css") => "text/css; charset=utf-8",
-      Some("html") => "text/html; charset=utf-8",
-      Some("ico") => "image/x-icon",
-      Some("js") => "application/javascript; charset=utf-8",
-      Some("png") => "image/png",
-      Some("svg") => "image/svg+xml",
-      Some("webmanifest") => "application/manifest+json",
-      Some("xml") => "application/rss+xml; charset=utf-8",
-      _ => "application/octet-stream",
-    }
+    mime_guess::from_path(path)
+      .first_raw()
+      .unwrap_or("application/octet-stream")
   }
 
   pub(crate) fn new(port: u16) -> Self {
@@ -116,5 +108,19 @@ impl Server {
     } else {
       Ok(path)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn content_type() {
+    assert_eq!(Server::content_type(Path::new("foo.webp")), "image/webp");
+    assert_eq!(
+      Server::content_type(Path::new("foo")),
+      "application/octet-stream"
+    );
   }
 }
