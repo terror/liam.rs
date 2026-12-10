@@ -18,7 +18,6 @@ pub(crate) struct Post {
   pub(crate) filename: String,
   pub(crate) height: String,
   pub(crate) html: String,
-  pub(crate) modified: SystemTime,
   pub(crate) path: PathBuf,
   pub(crate) read_time: String,
   pub(crate) rss_date: String,
@@ -64,7 +63,6 @@ impl Post {
           ],
           frontmatter.content,
         )?)
-        .modified(fs::metadata(path)?.modified()?)
         .path(path.to_path_buf())
         .read_time(format!(
           "{:.1}",
