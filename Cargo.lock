@@ -365,6 +365,7 @@ dependencies = [
  "indoc",
  "minijinja",
  "notify",
+ "percent-encoding",
  "rayon",
  "serde",
  "serde_yaml",

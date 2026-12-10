@@ -16,6 +16,7 @@ use {
   loader::Loader,
   minijinja::context,
   notify::{EventKind, RecursiveMode},
+  percent_encoding::percent_decode_str,
   post::Post,
   project::Project,
   rayon::prelude::*,

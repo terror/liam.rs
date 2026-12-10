@@ -100,6 +100,8 @@ impl Server {
       .map_or(path, |(path, _query)| path)
       .trim_start_matches('/');
 
+    let path = percent_decode_str(path).decode_utf8()?;
+
     ensure!(
       !path.split('/').any(|component| component == ".."),
       "invalid path"
@@ -108,7 +110,7 @@ impl Server {
     let path = if path.is_empty() {
       PathBuf::from("docs/index.html")
     } else {
-      Path::new("docs").join(path)
+      Path::new("docs").join(&*path)
     };
 
     if path.is_dir() {
@@ -116,5 +118,28 @@ impl Server {
     } else {
       Ok(path)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn static_path() {
+    assert_eq!(
+      Server::static_path("/foo%20bar").unwrap(),
+      Path::new("docs/foo bar"),
+    );
+
+    assert_eq!(
+      Server::static_path("/%2e%2e/foo").unwrap_err().to_string(),
+      "invalid path",
+    );
+
+    assert_eq!(
+      Server::static_path("/%ff").unwrap_err().to_string(),
+      "invalid utf-8 sequence of 1 bytes from index 0"
+    );
   }
 }
