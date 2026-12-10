@@ -1,33 +1,11 @@
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="HandheldFriendly" content="true" />
-    <meta name="msapplication-TileColor" content="#da532c" />
-    <meta name="theme-color" content="#ffffff" />
-    <meta name="viewport" content="initial-scale=1" />
-    <meta property="og:title" content="{{ post.title }}" />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://liam.rs" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon.png" />
-    <link rel="icon" type="image/png" href="/favicon/favicon-96x96.png" sizes="96x96" />
-    <link rel="icon" type="image/svg+xml" href="/favicon/favicon.svg" />
-    <link rel="manifest" href="/favicon/site.webmanifest" />
-    <link rel="shortcut icon" href="/favicon/favicon.ico" />
-    <link rel="stylesheet" href="/css/style.css" />
-    <link rel="stylesheet" href="/css/syntax.css" />
-    <title>{{ post.title }} · liam.rs</title>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=UA-151954055-3"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag() {
-        dataLayer.push(arguments);
-      }
-      gtag('js', new Date());
-      gtag('config', 'UA-151954055-3');
-    </script>
-  </head>
-  <body>
+{% extends "base.html" %}
+{% block og_title %}{{ post.title }}{% endblock %}
+{% block og_description %}{% endblock %}
+{% block feed %}{% endblock %}
+{% block stylesheets %}
+    <link rel="stylesheet" href="/css/syntax.css" />{% endblock %}
+{% block title %}{{ post.title }} · liam.rs{% endblock %}
+{% block body %}
     <div class="posts">
       <div class="post">
         <a href="/" class="post-end-link">Home</a>
@@ -49,22 +27,7 @@
         </div>
         <h1>{{ post.title }}</h1>
         <div class="post-text">{{ post.html|safe }}</div>
-        <div class="intro">
-          Hi.
-          <div class="hot-links">
-            <a href="https://liam.rs/index.xml" class="feed-button">Subscribe</a>
-          </div>
-          <p>I'm Liam.</p>
-          <p>
-            I'm currently a Member of Technical Staff at <a href="https://cohere.com/" target="_blank">Cohere</a> on the
-            Agents &amp; Automations team, building the platform for AI-powered workflows in
-            <a href="https://cohere.com/north" target="_blank">North</a>.
-            <br /><br />
-            I studied computer science and economics at <a href="https://www.mcgill.ca/" target="_blank">McGill University</a>.<br /><br />
-            I like developer tooling, distributed systems, performance engineering and compiler design.
-          </p>
-          <p>You can reach out to me via email at <a href="mailto: liam@scalzulli.com">liam@scalzulli.com</a>.</p>
-        </div>
+        {% include "intro.html" -%}
         <a href="/" class="post-end-link">Home</a>
         <span>/</span>
         <a href="/posts" class="post-end-link">Posts</a>
@@ -80,6 +43,4 @@
         detectLinks: true,
       });
     </script>
-    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
-  </body>
-</html>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>{% endblock %}
