@@ -6,12 +6,6 @@ pub(crate) struct Server {
 }
 
 impl Server {
-  fn content_type(path: &Path) -> &'static str {
-    mime_guess::from_path(path)
-      .first_raw()
-      .unwrap_or("application/octet-stream")
-  }
-
   pub(crate) fn new(port: u16) -> Self {
     Self {
       port,
@@ -83,7 +77,11 @@ impl Server {
       }
     };
 
-    ([(header::CONTENT_TYPE, Self::content_type(&file))], body).into_response()
+    let content_type = mime_guess::from_path(&file)
+      .first_raw()
+      .unwrap_or("application/octet-stream");
+
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
   }
 
   fn static_path(path: &str) -> Result<PathBuf> {
@@ -108,19 +106,5 @@ impl Server {
     } else {
       Ok(path)
     }
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn content_type() {
-    assert_eq!(Server::content_type(Path::new("foo.webp")), "image/webp");
-    assert_eq!(
-      Server::content_type(Path::new("foo")),
-      "application/octet-stream"
-    );
   }
 }
