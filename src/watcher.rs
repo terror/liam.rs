@@ -79,7 +79,7 @@ impl Watcher {
                 self.reloader.reload();
               }
               Err(error) => {
-                eprintln!("{} {error}", self.style.apply(RED, "error:"));
+                print_error(&error);
               }
             }
           }
