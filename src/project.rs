@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Debug, Deserialize, PartialEq)]
 pub(crate) struct ProjectFrontmatter {
-  pub(crate) date: String,
+  pub(crate) date: Date,
   pub(crate) image: String,
   pub(crate) lead: String,
   pub(crate) title: String,
@@ -11,7 +11,7 @@ pub(crate) struct ProjectFrontmatter {
 
 #[derive(Clone, Serialize, TypedBuilder)]
 pub(crate) struct Project {
-  pub(crate) date: String,
+  pub(crate) date: Date,
   pub(crate) html: String,
   pub(crate) image: String,
   pub(crate) lead: String,
@@ -22,19 +22,16 @@ pub(crate) struct Project {
 }
 
 impl Project {
-  const DATE_FORMAT: &[FormatItem<'_>] =
-    format_description!("[year]-[month]-[day]");
-
   pub(crate) fn load(converter: &Converter, path: &Path) -> Result<Self> {
     let input = fs::read_to_string(path)?;
 
     let frontmatter = Frontmatter::<ProjectFrontmatter>::parse(&input)?;
 
-    let date = Date::parse(&frontmatter.metadata.date, Self::DATE_FORMAT)?;
+    let date = frontmatter.metadata.date;
 
     Ok(
       Self::builder()
-        .date(frontmatter.metadata.date.clone())
+        .date(date)
         .html(converter.run(
           [
             "--math-method=mathjax",
@@ -45,24 +42,7 @@ impl Project {
         )?)
         .image(frontmatter.metadata.image)
         .lead(frontmatter.metadata.lead)
-        .month(format!(
-          "{} {}",
-          match date.month() {
-            Month::January => "January",
-            Month::February => "February",
-            Month::March => "March",
-            Month::April => "April",
-            Month::May => "May",
-            Month::June => "June",
-            Month::July => "July",
-            Month::August => "August",
-            Month::September => "September",
-            Month::October => "October",
-            Month::November => "November",
-            Month::December => "December",
-          },
-          date.year()
-        ))
+        .month(format!("{} {}", date.month(), date.year()))
         .slug(Slug(frontmatter.metadata.title.clone()))
         .title(frontmatter.metadata.title)
         .topics(frontmatter.metadata.topics)
@@ -73,7 +53,7 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
-  use {super::*, indoc::indoc};
+  use {super::*, indoc::indoc, time::macros::date};
 
   #[test]
   fn parse_frontmatter() {
@@ -95,7 +75,7 @@ mod tests {
       Frontmatter {
         content: "bar\n",
         metadata: ProjectFrontmatter {
-          date: "2025-03-17".to_string(),
+          date: date!(2025 - 03 - 17),
           image: "foo.png".to_string(),
           lead: "foo".to_string(),
           title: "foo".to_string(),

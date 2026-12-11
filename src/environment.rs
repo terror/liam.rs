@@ -11,7 +11,10 @@ impl Environment {
     environment.set_keep_trailing_newline(true);
 
     for (name, path) in [
+      ("base.html", "templates/base.html.j2"),
+      ("footer.html", "templates/footer.html.j2"),
       ("index.html", "templates/index.html.j2"),
+      ("intro.html", "templates/intro.html.j2"),
       ("post.html", "templates/post.html.j2"),
       ("posts.html", "templates/posts.html.j2"),
       ("projects.html", "templates/projects.html.j2"),
