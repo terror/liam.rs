@@ -13,6 +13,18 @@ impl Server {
     }
   }
 
+  fn router(root: &Path) -> Router {
+    Router::new()
+      .fallback_service(
+        ServeDir::new(root)
+          .not_found_service((|| async { Html("not found") }).into_service()),
+      )
+      .layer(SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+      ))
+  }
+
   pub(crate) fn serve(self) -> Result {
     let start = Instant::now();
 
@@ -41,9 +53,7 @@ impl Server {
   }
 
   async fn serve_http(self, live_reload: LiveReloadLayer) -> Result {
-    let app = Router::new()
-      .fallback(get(Self::static_file))
-      .layer(live_reload);
+    let app = Self::router(Path::new("docs")).layer(live_reload);
 
     let listener = TcpListener::bind(("127.0.0.1", self.port)).await?;
 
@@ -57,51 +67,39 @@ impl Server {
 
     Ok(())
   }
+}
 
-  async fn static_file(OriginalUri(uri): OriginalUri) -> Response {
-    let file = match Self::static_path(uri.path()) {
-      Ok(file) => file,
-      Err(error) => {
-        return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
-      }
-    };
+#[cfg(test)]
+mod tests {
+  use {
+    super::*,
+    axum::{
+      body::Body,
+      http::{Request, StatusCode},
+    },
+    tempfile::TempDir,
+    tower::ServiceExt,
+  };
 
-    let body = match tokio::fs::read(&file).await {
-      Ok(body) => body,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
-      }
-      Err(error) => {
-        return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-          .into_response();
-      }
-    };
+  #[test]
+  fn not_found() {
+    let tempdir = TempDir::new().unwrap();
 
-    let content_type = mime_guess::from_path(&file)
-      .first_raw()
-      .unwrap_or("application/octet-stream");
+    let response = Runtime::new()
+      .unwrap()
+      .block_on(
+        Server::router(tempdir.path())
+          .oneshot(Request::get("/foo").body(Body::empty()).unwrap()),
+      )
+      .unwrap();
 
-    ([(header::CONTENT_TYPE, content_type)], body).into_response()
-  }
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-  fn static_path(path: &str) -> Result<PathBuf> {
-    let path = path.trim_start_matches('/');
-
-    ensure!(
-      !path.split('/').any(|component| component == ".."),
-      "invalid path"
+    assert_eq!(
+      response.headers()[header::CONTENT_TYPE],
+      "text/html; charset=utf-8"
     );
 
-    let path = if path.is_empty() {
-      PathBuf::from("docs/index.html")
-    } else {
-      Path::new("docs").join(path)
-    };
-
-    if path.is_dir() {
-      Ok(path.join("index.html"))
-    } else {
-      Ok(path)
-    }
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
   }
 }
