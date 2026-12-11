@@ -44,7 +44,7 @@ impl Server {
 
     thread::spawn(move || {
       if let Err(error) = Watcher::new(reloader).watch() {
-        eprintln!("{} {error}", Style::stdout().apply(RED, "error:"));
+        print_error(&error);
         process::exit(1);
       }
     });

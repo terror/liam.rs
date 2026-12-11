@@ -64,14 +64,17 @@ type Result<T = (), E = Error> = std::result::Result<T, E>;
 
 fn main() {
   if let Err(error) = Arguments::parse().run() {
-    eprintln!("{} {error}", Style::stdout().apply(RED, "error:"));
-
-    let causes = error.chain().skip(1).count();
-
-    for (i, error) in error.chain().skip(1).enumerate() {
-      eprintln!("       {}─ {error}", if i < causes - 1 { '├' } else { '└' });
-    }
-
+    print_error(&error);
     process::exit(1);
+  }
+}
+
+fn print_error(error: &Error) {
+  eprintln!("{} {error}", Style::stdout().apply(RED, "error:"));
+
+  let causes = error.chain().skip(1).count();
+
+  for (i, error) in error.chain().skip(1).enumerate() {
+    eprintln!("       {}─ {error}", if i < causes - 1 { '├' } else { '└' });
   }
 }
