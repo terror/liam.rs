@@ -33,7 +33,7 @@ impl Generator {
     environment.write(
       "docs/posts/index.html",
       "posts.html",
-      context! { posts => posts.clone() },
+      context! { posts => posts },
     )?;
 
     environment.write(

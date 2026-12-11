@@ -1,24 +1,21 @@
 use super::*;
 
-const DATE: &[FormatItem] = format_description!("[year]-[month]-[day]");
-
 const RSS_DATE: &[FormatItem] = format_description!(
   "[weekday repr:short], [day padding:zero] [month repr:short] [year] [hour]:[minute]:00 +0000"
 );
 
 #[derive(Debug, Deserialize, PartialEq)]
 pub(crate) struct PostFrontmatter {
-  pub(crate) date: String,
+  pub(crate) date: Date,
   pub(crate) title: String,
 }
 
 #[derive(Clone, Serialize, TypedBuilder)]
 pub(crate) struct Post {
-  pub(crate) date: String,
+  pub(crate) date: Date,
   pub(crate) filename: String,
   pub(crate) height: String,
   pub(crate) html: String,
-  pub(crate) modified: SystemTime,
   pub(crate) path: PathBuf,
   pub(crate) read_time: String,
   pub(crate) rss_date: String,
@@ -39,7 +36,7 @@ impl Post {
 
     Ok(
       Self::builder()
-        .date(frontmatter.metadata.date.clone())
+        .date(frontmatter.metadata.date)
         .filename(
           path
             .file_name()
@@ -64,7 +61,6 @@ impl Post {
           ],
           frontmatter.content,
         )?)
-        .modified(fs::metadata(path)?.modified()?)
         .path(path.to_path_buf())
         .read_time(format!(
           "{:.1}",
@@ -74,8 +70,10 @@ impl Post {
           ) / Self::WORDS_PER_MINUTE
         ))
         .rss_date(
-          Date::parse(&frontmatter.metadata.date, DATE)?
-            .with_hms(0, 0, 0)?
+          frontmatter
+            .metadata
+            .date
+            .midnight()
             .assume_utc()
             .format(RSS_DATE)?,
         )
@@ -95,7 +93,7 @@ impl Post {
 
 #[cfg(test)]
 mod tests {
-  use {super::*, indoc::indoc};
+  use {super::*, indoc::indoc, time::macros::date};
 
   #[test]
   fn parse_frontmatter() {
@@ -113,7 +111,7 @@ mod tests {
       Frontmatter {
         content: "bar\n",
         metadata: PostFrontmatter {
-          date: "2025-03-17".to_string(),
+          date: date!(2025 - 03 - 17),
           title: "foo".to_string(),
         },
       }
