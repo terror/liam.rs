@@ -16,6 +16,41 @@ impl Generator {
 
     let (posts, projects) = (self.loader.posts()?, self.loader.projects()?);
 
+    let mut pages = vec![
+      (
+        PathBuf::from("docs/posts/index.html"),
+        environment.render("posts.html", context! { posts => posts })?,
+      ),
+      (
+        PathBuf::from("docs/index.html"),
+        environment.render(
+          "index.html",
+          context! {
+            posts => posts.iter().take(3).cloned().collect::<Vec<Post>>(),
+            projects => projects.iter().take(3).cloned().collect::<Vec<_>>(),
+          },
+        )?,
+      ),
+      (
+        PathBuf::from("docs/projects/index.html"),
+        environment
+          .render("projects.html", context! { projects => projects })?,
+      ),
+      (
+        PathBuf::from("docs/index.xml"),
+        environment.render("rss.xml", context! { posts => posts })?,
+      ),
+    ];
+
+    for post in &posts {
+      pages.push((
+        Path::new("docs/posts")
+          .join(post.slug.to_string())
+          .join("index.html"),
+        environment.render("post.html", context! { post => post })?,
+      ));
+    }
+
     fs::remove_dir_all("docs/posts").or_else(|error| {
       if error.kind() == io::ErrorKind::NotFound {
         Ok(())
@@ -24,38 +59,13 @@ impl Generator {
       }
     })?;
 
-    fs::create_dir_all("docs/posts")?;
+    for (path, content) in pages {
+      if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+      }
 
-    for post in &posts {
-      environment.write_post(post)?;
+      fs::write(path, content)?;
     }
-
-    environment.write(
-      "docs/posts/index.html",
-      "posts.html",
-      context! { posts => posts },
-    )?;
-
-    environment.write(
-      "docs/index.html",
-      "index.html",
-      context! {
-        posts => posts.iter().take(3).cloned().collect::<Vec<Post>>(),
-        projects => projects.iter().take(3).cloned().collect::<Vec<_>>(),
-      },
-    )?;
-
-    environment.write(
-      "docs/projects/index.html",
-      "projects.html",
-      context! { projects => projects },
-    )?;
-
-    environment.write(
-      "docs/index.xml",
-      "rss.xml",
-      context! { posts => posts },
-    )?;
 
     Ok(())
   }
