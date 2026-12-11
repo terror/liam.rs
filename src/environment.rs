@@ -33,29 +33,4 @@ impl Environment {
   ) -> Result<String> {
     Ok(self.environment.get_template(name)?.render(context)?)
   }
-
-  pub(crate) fn write<T: Serialize>(
-    &self,
-    path: impl AsRef<Path>,
-    template: &str,
-    context: T,
-  ) -> Result {
-    let path = path.as_ref();
-
-    if let Some(parent) = path.parent() {
-      fs::create_dir_all(parent)?;
-    }
-
-    fs::write(path, self.render(template, context)?)?;
-
-    Ok(())
-  }
-
-  pub(crate) fn write_post(&self, post: &Post) -> Result {
-    let path = PathBuf::from("docs/posts")
-      .join(post.slug.to_string())
-      .join("index.html");
-
-    self.write(path, "post.html", minijinja::context! { post => post })
-  }
 }
