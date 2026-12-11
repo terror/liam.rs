@@ -85,10 +85,7 @@ impl Server {
   }
 
   fn static_path(path: &str) -> Result<PathBuf> {
-    let path = path
-      .split_once('?')
-      .map_or(path, |(path, _query)| path)
-      .trim_start_matches('/');
+    let path = path.trim_start_matches('/');
 
     ensure!(
       !path.split('/').any(|component| component == ".."),
