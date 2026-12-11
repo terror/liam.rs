@@ -42,7 +42,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_yaml = "0.9.34"
 time = { version = "0.3.47", features = ["formatting", "macros", "parsing", "serde-human-readable"] }
 tokio = { version = "1.52.2", features = ["rt-multi-thread", "net", "fs"], default-features = false }
-tower-http = { version = "0.6.8", features = ["fs", "set-header"] }
+tower-http = { version = "0.7.1", features = ["fs", "set-header"] }
 tower-livereload = "0.10.3"
 typed-builder = "0.23.2"
 
