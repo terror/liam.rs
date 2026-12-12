@@ -1,16 +1,19 @@
 use {
-  anyhow::Context,
   clap::Parser,
+  error::Error,
   pulldown_cmark::{Event, LinkType, Options, Parser as MarkdownParser, Tag},
+  snafu::{ErrorCompat, ResultExt, Snafu},
   std::{
-    backtrace::BacktraceStatus,
+    backtrace::{Backtrace, BacktraceStatus},
     ffi::OsStr,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process,
   },
   walkdir::WalkDir,
 };
+
+mod error;
 
 const TARGET_ATTRIBUTE: &str = "{target=\"_blank\"}";
 
@@ -87,13 +90,11 @@ fn transform_links(input: &str) -> String {
 }
 
 fn process_file(path: &Path) -> Result {
-  let input = fs::read_to_string(path)
-    .with_context(|| format!("reading {}", path.display()))?;
+  let input = fs::read_to_string(path).context(error::Io { path })?;
 
   let output = transform_links(&input);
 
-  fs::write(path, output.as_bytes())
-    .with_context(|| format!("writing {}", path.display()))?;
+  fs::write(path, output.as_bytes()).context(error::Io { path })?;
 
   Ok(())
 }
@@ -106,7 +107,7 @@ fn run() -> Result {
 
   if arguments.recursive {
     for entry in WalkDir::new(".") {
-      let entry = entry?;
+      let entry = entry.context(error::WalkDir)?;
 
       if entry.file_type().is_file() && is_markdown(entry.path()) {
         process_file(entry.path())?;
@@ -123,24 +124,28 @@ fn run() -> Result {
   Ok(())
 }
 
-type Result<T = (), E = anyhow::Error> = std::result::Result<T, E>;
+type Result<T = (), E = Error> = std::result::Result<T, E>;
 
 fn main() {
   if let Err(error) = run() {
     eprintln!("error: {error}");
 
-    for (i, error) in error.chain().skip(1).enumerate() {
-      if i == 0 {
-        eprintln!();
-        eprintln!("because:");
-      }
+    let causes = error
+      .iter_chain()
+      .skip(1)
+      .collect::<Vec<&dyn std::error::Error>>();
 
-      eprintln!("- {error}");
+    for (i, cause) in causes.iter().enumerate() {
+      eprintln!(
+        "       {}─ {cause}",
+        if i == causes.len() - 1 { '└' } else { '├' }
+      );
     }
 
-    let backtrace = error.backtrace();
-
-    if backtrace.status() == BacktraceStatus::Captured {
+    if let Some(backtrace) = ErrorCompat::backtrace(&error)
+      && backtrace.status() == BacktraceStatus::Captured
+    {
+      eprintln!();
       eprintln!("backtrace:");
       eprintln!("{backtrace}");
     }

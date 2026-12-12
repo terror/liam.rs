@@ -97,8 +97,7 @@ impl Arguments {
   }
 
   fn check_file(&self, path: &Path, client: &mut Client) -> Result<Vec<Issue>> {
-    let input = fs::read_to_string(path)
-      .with_context(|| format!("reading {}", path.display()))?;
+    let input = fs::read_to_string(path).context(error::Io { path })?;
 
     let destinations = MarkdownParser::new(&input)
       .filter_map(|event| match event {
@@ -176,15 +175,13 @@ impl Arguments {
         .map(|entry| entry.path().to_path_buf())
         .collect::<Vec<_>>()
     } else {
-      if self.files.is_empty() {
-        bail!("no markdown files provided");
-      }
+      ensure!(!self.files.is_empty(), error::NoFilesProvided);
 
       self
         .files
         .iter()
         .map(|path| {
-          ensure!(path.exists(), "file not found: {}", path.display());
+          ensure!(path.exists(), error::FileNotFound { path });
           Ok(path.clone())
         })
         .collect::<Result<Vec<_>>>()?
@@ -193,9 +190,7 @@ impl Arguments {
         .collect()
     };
 
-    if files.is_empty() {
-      bail!("no markdown files to check");
-    }
+    ensure!(!files.is_empty(), error::NoFilesToCheck);
 
     Ok(files)
   }
@@ -222,11 +217,7 @@ impl Arguments {
   }
 
   pub(crate) fn run(self) -> Result<usize> {
-    ensure!(
-      self.root.is_dir(),
-      "root directory does not exist: {}",
-      self.root.display()
-    );
+    ensure!(self.root.is_dir(), error::RootMissing { path: &self.root });
 
     let mut client = Client::new(self.timeout_seconds)?;
 

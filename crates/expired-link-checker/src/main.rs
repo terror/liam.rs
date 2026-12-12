@@ -1,17 +1,19 @@
 use {
-  anyhow::{Context, Result, bail, ensure},
   arguments::Arguments,
   clap::Parser,
   client::Client,
+  error::Error,
   issue::Issue,
   pulldown_cmark::{Event, Parser as MarkdownParser, Tag},
   reqwest::{StatusCode, redirect::Policy},
+  snafu::{ErrorCompat, ResultExt, Snafu, ensure},
   status::Status,
   std::{
+    backtrace::{Backtrace, BacktraceStatus},
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fmt::{self, Display, Formatter},
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process,
     time::Duration,
@@ -28,8 +30,11 @@ const COLOR_RESET: &str = "\x1b[0m";
 const COLOR_YELLOW: &str = "\x1b[33m";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 10;
 
+type Result<T = (), E = Error> = std::result::Result<T, E>;
+
 mod arguments;
 mod client;
+mod error;
 mod issue;
 mod status;
 mod target;
@@ -89,6 +94,27 @@ fn main() {
     }
     Err(error) => {
       eprintln!("error: {error}");
+
+      let causes = error
+        .iter_chain()
+        .skip(1)
+        .collect::<Vec<&dyn std::error::Error>>();
+
+      for (i, cause) in causes.iter().enumerate() {
+        eprintln!(
+          "       {}─ {cause}",
+          if i == causes.len() - 1 { '└' } else { '├' }
+        );
+      }
+
+      if let Some(backtrace) = ErrorCompat::backtrace(&error)
+        && backtrace.status() == BacktraceStatus::Captured
+      {
+        eprintln!();
+        eprintln!("backtrace:");
+        eprintln!("{backtrace}");
+      }
+
       process::exit(2);
     }
   }
