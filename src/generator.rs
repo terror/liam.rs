@@ -52,20 +52,22 @@ impl Generator {
       ));
     }
 
-    fs::remove_dir_all("docs/posts").or_else(|error| {
-      if error.kind() == io::ErrorKind::NotFound {
-        Ok(())
-      } else {
-        Err(error)
-      }
-    })?;
+    fs::remove_dir_all("docs/posts")
+      .or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+          Ok(())
+        } else {
+          Err(error)
+        }
+      })
+      .context(error::Io { path: "docs/posts" })?;
 
     for (path, content) in pages {
       if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).context(error::Io { path: parent })?;
       }
 
-      fs::write(path, content)?;
+      fs::write(&path, content).context(error::Io { path })?;
     }
 
     Ok(())

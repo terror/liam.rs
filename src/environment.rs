@@ -11,7 +11,8 @@ impl Environment {
     environment.set_syntax(
       SyntaxConfig::builder()
         .keep_trailing_newline(true)
-        .build()?,
+        .build()
+        .context(error::TemplateSyntax)?,
     );
 
     for (name, path) in [
@@ -24,7 +25,12 @@ impl Environment {
       ("projects.html", "templates/projects.html.j2"),
       ("rss.xml", "templates/rss.xml.j2"),
     ] {
-      environment.add_template_owned(name, fs::read_to_string(path)?)?;
+      environment
+        .add_template_owned(
+          name,
+          fs::read_to_string(path).context(error::Io { path })?,
+        )
+        .context(error::TemplateAdd { name })?;
     }
 
     Ok(Self { environment })
@@ -35,11 +41,10 @@ impl Environment {
     name: &str,
     context: T,
   ) -> Result<String> {
-    Ok(
-      self
-        .environment
-        .get_template(name)?
-        .render(Serde(context))?,
-    )
+    self
+      .environment
+      .get_template(name)
+      .and_then(|template| template.render(Serde(context)))
+      .context(error::TemplateRender { name })
   }
 }

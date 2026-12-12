@@ -23,7 +23,7 @@ pub(crate) struct Project {
 
 impl Project {
   pub(crate) fn load(converter: &Converter, path: &Path) -> Result<Self> {
-    let input = fs::read_to_string(path)?;
+    let input = fs::read_to_string(path).context(error::Io { path })?;
 
     let frontmatter = Frontmatter::<ProjectFrontmatter>::parse(&input)?;
 
