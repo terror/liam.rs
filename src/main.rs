@@ -13,7 +13,7 @@ use {
   frontmatter::Frontmatter,
   generator::Generator,
   loader::Loader,
-  minijinja::context,
+  minijinja::{context, syntax::SyntaxConfig, value::Serde},
   notify::{EventKind, RecursiveMode},
   post::Post,
   project::Project,
