@@ -56,7 +56,7 @@ impl Client {
         .redirect(Policy::limited(10))
         .user_agent(format!("{}/0.0.0", env!("CARGO_PKG_NAME")))
         .build()
-        .context("building http client")?,
+        .context(error::ClientBuild)?,
       remote_cache: HashMap::new(),
     })
   }

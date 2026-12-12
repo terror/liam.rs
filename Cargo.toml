@@ -26,7 +26,6 @@ wildcard_imports = "allow"
 unreachable_pub = "deny"
 
 [workspace.dependencies]
-anyhow = "1.0.100"
 clap = { version = "4.5.53", features = ["derive"] }
 pulldown-cmark = "0.13.0"
 walkdir = "3.0.0"
