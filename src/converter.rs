@@ -21,22 +21,26 @@ impl Converter {
       .stdout(Stdio::piped())
       .stderr(Stdio::piped())
       .spawn()
-      .context("failed to spawn pandoc")?;
+      .context(error::PandocSpawn)?;
 
     child
       .stdin
       .take()
-      .context("failed to open pandoc stdin")?
-      .write_all(input.as_bytes())?;
+      .context(error::PandocStdin)?
+      .write_all(input.as_bytes())
+      .context(error::PandocWrite)?;
 
-    let output = child.wait_with_output()?;
+    let output = child.wait_with_output().context(error::PandocWait)?;
 
     ensure!(
       output.status.success(),
-      "pandoc failed: {}",
-      String::from_utf8(output.stderr)?.trim_end()
+      error::PandocFailed {
+        stderr: String::from_utf8(output.stderr)
+          .context(error::PandocUtf8)?
+          .trim_end(),
+      }
     );
 
-    Ok(String::from_utf8(output.stdout)?)
+    String::from_utf8(output.stdout).context(error::PandocUtf8)
   }
 }

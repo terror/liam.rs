@@ -1,5 +1,4 @@
 use {
-  anyhow::{Context, Error, ensure},
   arguments::Arguments,
   axum::{
     Router,
@@ -10,6 +9,7 @@ use {
   clap::Parser,
   converter::Converter,
   environment::Environment,
+  error::Error,
   frontmatter::Frontmatter,
   generator::Generator,
   loader::Loader,
@@ -21,7 +21,9 @@ use {
   serde::{Deserialize, Serialize, Serializer},
   server::Server,
   slug::Slug,
+  snafu::{ErrorCompat, OptionExt, ResultExt, Snafu, ensure},
   std::{
+    backtrace::{Backtrace, BacktraceStatus},
     collections::BTreeSet,
     env,
     ffi::OsStr,
@@ -31,7 +33,7 @@ use {
     iter,
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
-    string::String,
+    string::{FromUtf8Error, String},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -49,6 +51,7 @@ use {
 mod arguments;
 mod converter;
 mod environment;
+mod error;
 mod frontmatter;
 mod generator;
 mod loader;
@@ -64,17 +67,7 @@ type Result<T = (), E = Error> = std::result::Result<T, E>;
 
 fn main() {
   if let Err(error) = Arguments::parse().run() {
-    print_error(&error);
+    error.report();
     process::exit(1);
-  }
-}
-
-fn print_error(error: &Error) {
-  eprintln!("{} {error}", Style::stdout().apply(RED, "error:"));
-
-  let causes = error.chain().skip(1).count();
-
-  for (i, error) in error.chain().skip(1).enumerate() {
-    eprintln!("       {}─ {error}", if i < causes - 1 { '├' } else { '└' });
   }
 }

@@ -44,18 +44,22 @@ impl Server {
 
     thread::spawn(move || {
       if let Err(error) = Watcher::new(reloader).watch() {
-        print_error(&error);
+        error.report();
         process::exit(1);
       }
     });
 
-    Runtime::new()?.block_on(self.serve_http(live_reload))
+    Runtime::new()
+      .context(error::ServerRuntime)?
+      .block_on(self.serve_http(live_reload))
   }
 
   async fn serve_http(self, live_reload: LiveReloadLayer) -> Result {
     let app = Self::router(Path::new("docs")).layer(live_reload);
 
-    let listener = TcpListener::bind(("127.0.0.1", self.port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", self.port))
+      .await
+      .context(error::BindListener { port: self.port })?;
 
     println!(
       "{} http://127.0.0.1:{}",
@@ -63,7 +67,7 @@ impl Server {
       self.port
     );
 
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app).await.context(error::Serve)?;
 
     Ok(())
   }

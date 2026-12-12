@@ -30,7 +30,7 @@ impl Post {
   const WORDS_PER_MINUTE: f64 = 150.0;
 
   pub(crate) fn load(converter: &Converter, path: &Path) -> Result<Self> {
-    let input = fs::read_to_string(path)?;
+    let input = fs::read_to_string(path).context(error::Io { path })?;
 
     let frontmatter = Frontmatter::<PostFrontmatter>::parse(&input)?;
 
@@ -40,9 +40,9 @@ impl Post {
         .filename(
           path
             .file_name()
-            .context("post path has no filename")?
+            .context(error::PostFilenameMissing)?
             .to_str()
-            .context("post filename is not valid UTF-8")?
+            .context(error::PostFilenameUnicode)?
             .into(),
         )
         .height(format!(
@@ -75,7 +75,8 @@ impl Post {
             .date
             .midnight()
             .assume_utc()
-            .format(RSS_DATE)?,
+            .format(RSS_DATE)
+            .context(error::RssDate)?,
         )
         .rss_html(
           html_escape::encode_text(

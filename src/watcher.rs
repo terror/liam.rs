@@ -18,14 +18,16 @@ impl Watcher {
   pub(crate) fn watch(self) -> Result {
     let (sender, receiver) = mpsc::channel();
 
-    let mut watcher = notify::recommended_watcher(sender)?;
+    let mut watcher =
+      notify::recommended_watcher(sender).context(error::WatcherCreate)?;
 
     for path in ["posts", "projects", "templates"] {
       notify::Watcher::watch(
         &mut watcher,
         Path::new(path),
         RecursiveMode::Recursive,
-      )?;
+      )
+      .context(error::Watch { path })?;
     }
 
     println!(
@@ -39,7 +41,7 @@ impl Watcher {
     loop {
       match receiver.recv_timeout(Duration::from_millis(100)) {
         Ok(event) => {
-          let event = event?;
+          let event = event.context(error::WatchEvent)?;
 
           if matches!(
             &event.kind,
@@ -79,12 +81,14 @@ impl Watcher {
                 self.reloader.reload();
               }
               Err(error) => {
-                print_error(&error);
+                error.report();
               }
             }
           }
         }
-        Err(error) => return Err(error.into()),
+        Err(RecvTimeoutError::Disconnected) => {
+          return error::WatchDisconnected.fail();
+        }
       }
     }
   }

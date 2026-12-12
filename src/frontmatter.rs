@@ -13,16 +13,16 @@ where
   pub(crate) fn parse(input: &'a str) -> Result<Self> {
     let input = input
       .strip_prefix("---\n")
-      .context("missing front matter")?;
+      .context(error::FrontmatterMissing)?;
 
     let (metadata, content) = input
       .split_once("\n---\n")
-      .context("unclosed front matter")?;
+      .context(error::FrontmatterUnclosed)?;
 
     Ok(Self {
       content,
       metadata: serde_yaml::from_str(metadata)
-        .context("invalid front matter")?,
+        .context(error::FrontmatterInvalid)?,
     })
   }
 }
