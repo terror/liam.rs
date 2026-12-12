@@ -8,7 +8,11 @@ impl Environment {
   pub(crate) fn new() -> Result<Self> {
     let mut environment = minijinja::Environment::new();
 
-    environment.set_keep_trailing_newline(true);
+    environment.set_syntax(
+      SyntaxConfig::builder()
+        .keep_trailing_newline(true)
+        .build()?,
+    );
 
     for (name, path) in [
       ("base.html", "templates/base.html.j2"),
@@ -31,6 +35,11 @@ impl Environment {
     name: &str,
     context: T,
   ) -> Result<String> {
-    Ok(self.environment.get_template(name)?.render(context)?)
+    Ok(
+      self
+        .environment
+        .get_template(name)?
+        .render(Serde(context))?,
+    )
   }
 }

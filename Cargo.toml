@@ -35,7 +35,7 @@ anyhow.workspace = true
 axum = "0.8.9"
 clap = { workspace = true, features = ["derive"] }
 html-escape = "0.3.1"
-minijinja = "3.1.0"
+minijinja = { version = "3.1.0", features = ["serde"] }
 notify = "9.0.0"
 rayon = "1.12.0"
 serde = { version = "1.0.228", features = ["derive"] }
